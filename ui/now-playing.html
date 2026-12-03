@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="ru">
+<head><meta charset="UTF-8"><link rel="stylesheet" href="./now-playing.css"><script type="module" src="./theme.js"></script><script src="./now-playing.js" defer></script><title>Крутой Player — Сейчас играет</title><script src="./disable-webview-menu.js" defer></script></head>
+<body>
+  <button type="button" id="popup-close" aria-label="Закрыть статус-бар" title="Закрыть статус-бар">×</button>
+  <div class="art"><img alt="" hidden><span aria-hidden="true">♫</span></div>
+  <div class="text"><div class="caption" id="popup-caption">Сейчас играет</div><strong id="title"></strong><div id="artist"></div><small id="popup-listeners" hidden></small></div>
+  <div class="popup-transport">
+  <div class="controls">
+    <button type="button" data-direction="previous" aria-label="Предыдущий трек" title="Предыдущий трек">⏮</button>
+    <button type="button" id="popup-play" data-direction="play" aria-label="Пауза" title="Пауза">Ⅱ</button>
+    <button type="button" data-direction="next" aria-label="Следующий трек" title="Следующий трек">⏭</button>
+  </div>
+  <label class="popup-volume"><input id="popup-volume" aria-label="Громкость" type="range" min="0" max="100" step="1"><output id="popup-percent" for="popup-volume"></output></label>
+  </div>
+</body>
+</html>

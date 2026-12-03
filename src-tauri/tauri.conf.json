@@ -1,0 +1,49 @@
+{
+  "productName": "Крутой Player",
+  "version": "0.10.6",
+  "identifier": "local.music.player",
+  "build": {
+    "frontendDist": "../ui",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeDevCommand": "npm run dev:ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "create": false,
+        "title": "Крутой Player",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 900,
+        "minHeight": 620
+      },
+      {
+        "label": "now-playing",
+        "url": "now-playing.html",
+        "title": "Крутой Player — Сейчас играет",
+        "width": 370,
+        "height": 82,
+        "visible": false,
+        "decorations": false,
+        "resizable": false,
+        "focus": false,
+        "focusable": false,
+        "skipTaskbar": true,
+        "alwaysOnTop": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost https: http://127.0.0.1:* asset: http://asset.localhost; img-src 'self' asset: http://asset.localhost http://127.0.0.1:* data: blob: https://*.trycloudflare.com; media-src asset: http://asset.localhost blob: https://*.trycloudflare.com http://127.0.0.1:*; style-src 'self'; script-src 'self'",
+      "devCsp": "default-src 'self'; connect-src ipc: http://ipc.localhost https: http://127.0.0.1:* asset: http://asset.localhost ws://127.0.0.1:1420; img-src 'self' asset: http://asset.localhost http://127.0.0.1:* data: blob: https://*.trycloudflare.com; media-src asset: http://asset.localhost blob: https://*.trycloudflare.com http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; script-src 'self'",
+      "assetProtocol": {
+        "enable": true,
+        "scope": []
+      }
+    }
+  },
+  "bundle": {
+    "active": false
+  }
+}

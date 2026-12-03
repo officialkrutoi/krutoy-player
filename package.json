@@ -1,0 +1,15 @@
+{
+  "name": "local-player",
+  "version": "0.10.6",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tauri dev",
+    "dev:ui": "vite ui --host 127.0.0.1 --port 1420 --strictPort",
+    "build": "tauri build --no-bundle"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.0.0",
+    "vite": "^8.0.0"
+  }
+}

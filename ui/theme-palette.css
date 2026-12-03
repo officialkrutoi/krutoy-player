@@ -1,0 +1,13 @@
+@property --theme-accent {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #ffffff;
+}
+
+:root { --accent: var(--theme-accent); }
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-track-accent-motion]:not([data-motion=off]) {
+    transition: --theme-accent 260ms ease-in-out;
+  }
+}
