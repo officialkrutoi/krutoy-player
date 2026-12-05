@@ -84,6 +84,8 @@ function publicState(room, host = false, guestKey) {
     ...(host && { queueActions: room.queueActions }),
     hostName: room.hostName,
     supportsFileTransfers: true,
+    supportsSharedSeek: true,
+    discordBroadcast: Boolean(room.discordBroadcast),
     playbackPresence: [
       { name: room.hostName, self: host, state: !playback.current ? 'idle'
         : readiness && !readiness.host ? 'loading' : playback.playing ? 'playing' : 'ready' },
@@ -265,6 +267,15 @@ const server = createServer(async (req, res) => {
     }
     const isHost = key === room.host;
     if (!isHost && !room.guests.has(key)) return reply(403, {});
+    if (action === 'discord-source' && req.method === 'GET') {
+      if (!isHost) return reply(403, {});
+      const { current, playing, position, at } = room.playback;
+      const track = room.tracks.get(current);
+      const upload = room.proposals.get(track?.proposal);
+      const path = track?.mime && (upload ? upload.state === 'ready' && upload.media.path : track.path);
+      return reply(200, { current, playing: playing && room.discordPlayable, position, at,
+        duration: track?.duration, path: path || null, waiting: Boolean(room.readiness || playing && !room.discordPlayable) });
+    }
     if (!isHost) {
       const guest = room.guests.get(key);
       guest.seen = Date.now();
@@ -291,20 +302,25 @@ const server = createServer(async (req, res) => {
       if (!isHost && canSuggest(room, key) !== 'auto') return reply(403, { error: 'У тебя нет прав на это действие.' });
       const edit = await readManifest(req);
       if (rooms.get(code) !== room || (!isHost && !room.guests.has(key))) return reply(403, {});
+      if (!isHost && canSuggest(room, key) !== 'auto') return reply(403, { error: 'У тебя нет прав на это действие.' });
       if (room.queueActions.length >= 100) return reply(429, {});
       const ids = new Set(room.tracks.keys());
       ids.delete(room.playback.current);
-      const playback = ['pause', 'resume'].includes(edit?.kind);
+      const seek = edit?.kind === 'seek';
+      const playback = seek || ['pause', 'resume'].includes(edit?.kind);
       const needsTracks = ['remove', 'move'].includes(edit?.kind);
       const tracks = new Set(Array.isArray(edit?.tracks) ? edit.tracks : [edit?.track]);
       if ((!playback && !needsTracks && edit?.kind !== 'clear') || (playback ? !room.playback.current : !ids.size)
         || (needsTracks && (!tracks.size || tracks.size > ids.size || [...tracks].some(id => !ids.has(id))))
-        || (edit.kind === 'move' && (!ids.has(edit.anchor) || tracks.has(edit.anchor)))) {
+        || (edit.kind === 'move' && (!ids.has(edit.anchor) || tracks.has(edit.anchor)))
+        || (seek && (edit.track !== room.playback.current || !Number.isFinite(edit.position) || edit.position < 0))) {
         return reply(409, { error: 'Очередь уже изменилась.' });
       }
       const sender = isHost ? room.hostName : room.guests.get(key).name;
-      const track = tracks.values().next().value;
+      const track = seek ? room.playback.current : tracks.values().next().value;
+      const duration = room.tracks.get(track)?.duration;
       room.queueActions.push({ id: token(), kind: edit.kind, track, ...(needsTracks && { tracks: [...tracks] }), anchor: edit.anchor, after: edit.after === true,
+        ...(seek && { position: Math.min(edit.position, duration > 0 ? duration : edit.position) }),
         sender, title: tracks.size > 1 ? 'Треков: ' + tracks.size : room.tracks.get(track)?.title || '' });
       return reply(200, {});
     }
@@ -485,7 +501,7 @@ const server = createServer(async (req, res) => {
     }
     if (Array.isArray(value.queueAck)) {
       const acknowledged = new Set(value.queueAck.slice(0, 100).filter(id => typeof id === 'string'));
-      room.queueEvents.push(...room.queueActions.filter(edit => acknowledged.has(edit.id))
+      room.queueEvents.push(...room.queueActions.filter(edit => acknowledged.has(edit.id) && (edit.kind !== 'seek' || edit.track === value.current))
         .map(({ id, kind, sender, title }) => ({ id, kind, sender, title })));
       room.queueEvents = room.queueEvents.slice(-50);
       room.queueActions = room.queueActions.filter(edit => !acknowledged.has(edit.id));
@@ -500,9 +516,12 @@ const server = createServer(async (req, res) => {
     room.playback = {
       current, playing: Boolean(current && value.playing === true && !room.readiness),
       position: current && Number.isFinite(value.position) ? Math.max(0, value.position) : 0,
+      seekRevision: current && Number.isSafeInteger(value.seekRevision) ? value.seekRevision : 0,
       peaks: Array.isArray(value.peaks) ? value.peaks.slice(0, 512).map(v => Math.max(0, Math.min(255, Number(v) || 0))) : [],
       at: Date.now(),
     };
+    room.discordPlayable = value.discordPlayable !== false;
+    room.discordBroadcast = value.discordBroadcast === true;
     return reply(200, publicState(room, true));
   } catch {
     if (!res.headersSent && !res.destroyed) reply(400, { error: 'Не удалось обработать запрос комнаты.' });

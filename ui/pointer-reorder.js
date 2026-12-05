@@ -55,9 +55,23 @@ export function reorderQueueRow(row, content, { picked, drop, loadMore }) {
     let lastEvent;
     let frame;
     const shifted = new Map();
+    const movement = new WeakMap();
+    function shift(item, offset) {
+      const animate = dragMotion();
+      const start = animate ? doc.defaultView.getComputedStyle(item).translate : null;
+      movement.get(item)?.cancel();
+      const end = offset ? '0px ' + offset + 'px' : 'none';
+      if (offset) item.style.translate = end;
+      else item.style.removeProperty('translate');
+      if (animate && start !== end && item.isConnected) {
+        movement.set(item, item.animate([{ translate: start }, { translate: end }], {
+          duration: 165, easing: 'cubic-bezier(.2,.7,.3,1)',
+        }));
+      }
+    }
     function clear() {
       for (const item of shifted.keys()) {
-        item.style.removeProperty('translate');
+        shift(item, 0);
         delete item.dataset.reorderPreview;
       }
       shifted.clear();
@@ -83,7 +97,7 @@ export function reorderQueueRow(row, content, { picked, drop, loadMore }) {
       for (const slot of remaining) {
         const offset = top - slot.top;
         if (shifted.get(slot.item) !== offset) {
-          slot.item.style.translate = '0 ' + offset + 'px';
+          shift(slot.item, offset);
           shifted.set(slot.item, offset);
         }
         if (slot.moving) slot.item.dataset.reorderPreview = 'moving';

@@ -1,10 +1,17 @@
 import { reorderQueueRow } from './pointer-reorder.js';
+import { setupDiscordVoice } from './discord-voice.js';
 export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQueue, onQueueChange, onTransportChange, onProposals, onHostEnd, previewCover, onRoomTrack, onRoomStatus, getNickname, getProfileKey, downloadTrack, contextMenu, queueSelection, openTrack, applyQueueEdit, queueNotice }) {
   const byId = id => document.getElementById('room-' + id);
   const dialog = byId('dialog');
   const audio = byId('audio');
+  const preview = byId('preview');
   const controls = byId('controls');
   let session;
+  const discordVoice = setupDiscordVoice(window.__TAURI__, () => session);
+  const discordInvites = byId('discord-invites');
+  const discordRequests = byId('discord-requests');
+  const inviteStatus = byId('discord-invite-status');
+  const pendingDiscord = new Map();
   let timer;
   let gate;
   const show = message => { byId('status').textContent = message; };
@@ -309,6 +316,7 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
   const permissionOptions = { auto: 'Полные права', blocked: 'Без прав' };
   const canControl = () => Boolean(session?.host || session?.snapshot?.permission === 'auto');
   function fillPermissions(select, inherited = false) {
+    if (inherited) select.add(new Option('Как в комнате', 'default'));
     for (const [value, label] of Object.entries(permissionOptions)) select.add(new Option(label, value));
   }
   fillPermissions(byId('permission'));
@@ -343,7 +351,7 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
       const role = el('select', '');
       role.setAttribute('aria-label', 'Права · ' + name);
       fillPermissions(role, true);
-      role.value = (member.permission || snapshot.permission) === 'auto' ? 'auto' : 'blocked';
+      role.value = member.permission === 'review' ? 'blocked' : member.permission || 'default';
       role.onchange = () => editRoom(who, '/member-permission/' + member.id, { permission: role.value }, role);
       const kick = el('button', 'shortcut-key', 'Отключить');
       kick.type = 'button';
@@ -385,7 +393,15 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
     byId('members').textContent = 'Участники: ' + count;
     byId('open').textContent = snapshot.waiting ? 'Готовы · ' + snapshot.ready + '/' + snapshot.members : 'Комната · ' + count;
     who.snapshot = snapshot;
+    discordVoice.render(snapshot);
     if (who.host) {
+      if (discordInvites.checked) {
+        const full = snapshot.members >= snapshot.capacity;
+        if (full !== who.discordInviteFull) {
+          who.discordInviteFull = full;
+          showDiscordInviteStatus(full ? 'Все места в комнате заняты.' : 'Готовлю приглашение в Discord…');
+        }
+      }
       who.transfers = new Map((snapshot.proposals || []).map(proposal => [proposal.id, proposal]));
     } else {
       for (const track of snapshot.tracks) if (track.proposal) who.offered?.delete(track.proposal);
@@ -463,10 +479,32 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
     const view = session.snapshot;
     const track = view?.tracks.find(track => track.id === view.current);
     return {
-      position: audio.readyState ? audio.currentTime : view?.position || 0,
+      position: whoSeekPosition() ?? (audio.readyState ? audio.currentTime : view?.position || 0),
       duration: Number.isFinite(audio.duration) ? audio.duration : track?.duration || 0,
       playing: Boolean(view?.playing && !session.locallyPaused), peaks: view?.peaks || [],
+      canSeek: Boolean(track && view.supportsSharedSeek && canControl()),
     };
+  }
+
+  function whoSeekPosition() {
+    return session?.queuedSeek?.track === session?.snapshot?.current ? session?.queuedSeek?.position : undefined;
+  }
+
+  function seekShared(position) {
+    const who = session;
+    const timeline = transport();
+    if (!timeline?.canSeek || !Number.isFinite(position) || !timeline.duration) return;
+    who.queuedSeek = { kind: 'seek', track: who.snapshot.current, position: Math.max(0, Math.min(position, timeline.duration)) };
+    if (who.sendingSeek) return;
+    who.sendingSeek = true;
+    void (async () => {
+      while (session === who && who.queuedSeek && canControl()) {
+        await new Promise(resolve => setTimeout(resolve, 75));
+        const seek = who.queuedSeek;
+        who.queuedSeek = undefined;
+        if (session === who && canControl() && seek?.track === who.snapshot.current) await editSharedQueue(seek);
+      }
+    })().finally(() => { who.sendingSeek = false; who.queuedSeek = undefined; });
   }
 
   function updatePreview() {
@@ -474,10 +512,9 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
     const track = view?.tracks.find(track => track.id === view.current);
     const video = Boolean(track?.video);
     audio.hidden = !video;
-    const preview = audio.parentElement;
     preview.querySelector('#room-preview-cover').hidden = video || !track?.cover;
     const queue = preview.ownerDocument.getElementById('queue-content');
-    preview.hidden = document.fullscreenElement !== audio
+    preview.hidden = document.fullscreenElement !== preview
       && (!session || session.host || !queue?.hidden);
   }
 
@@ -627,13 +664,18 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
     const elapsed = snapshot.playing ? Math.max(0, snapshot.now - snapshot.at + roundTrip / 2) / 1000 : 0;
     const expected = Math.min(audio.duration || Infinity, snapshot.position + elapsed);
     const ended = Number.isFinite(audio.duration) && expected >= audio.duration;
-    if (!reviewing && !audio.seeking && Math.abs(audio.currentTime - expected) > (snapshot.playing && !audio.paused ? 0.8 : 0.2)) {
+    const newSeek = Boolean(snapshot.seekRevision && snapshot.seekRevision !== who.seekRevision);
+    if ((newSeek || !reviewing) && !audio.seeking
+        && (newSeek || Math.abs(audio.currentTime - expected) > (snapshot.playing && !audio.paused ? 0.8 : 0.2))) {
       audio.currentTime = expected;
+      who.seekRevision = snapshot.seekRevision;
     }
     if (snapshot.playing && !who.locallyPaused && !ended && audio.paused) {
       syncVolume();
-      audio.play().catch(error => {
-        if (session === who && error.name === 'NotAllowedError') show('Звук заблокирован. Выйди и снова нажми «Присоединиться».');
+      audio.play().then(() => { who.needsPlaybackGesture = false; }).catch(error => {
+        if (session !== who || error.name !== 'NotAllowedError' || who.needsPlaybackGesture) return;
+        who.needsPlaybackGesture = true;
+        queueNotice('Нажми в плеере, чтобы включить звук комнаты.');
       });
     }
     show(snapshot.playing ? 'Сейчас играет' : 'На паузе у ведущего');
@@ -651,9 +693,11 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
         const waiting = gate && gate.id === playback.current ? gate : null;
         snapshot = await call(who, '/sync', {
           ...playback, nick: getNickname(), queueAck: [...who.queueAck], waiting: Boolean(waiting), waitCycle: waiting?.cycle,
+          discordBroadcast: discordVoice.connected(),
           hostReady: Boolean(waiting && (waiting.media.readyState >= 3 || waiting.media.error)),
           ...(updateTracks && { tracks }),
         });
+        if (session !== who) return;
         who.signature = signature;
         who.queueAck.clear();
         for (const edit of snapshot.queueActions || []) {
@@ -675,9 +719,9 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
         if (who.seenQueueEvents.has(edit.id)) continue;
         who.seenQueueEvents.add(edit.id);
         const messages = { clear:'очистил очередь', move:'переместил трек', remove:'удалил трек', add:'добавил трек',
-          pause:'поставил на паузу', resume:'запустил воспроизведение', join:'вошёл в комнату', leave:'вышел из комнаты' };
+          pause:'поставил на паузу', resume:'запустил воспроизведение', seek:'перемотал трек', join:'вошёл в комнату', leave:'вышел из комнаты' };
         const category = ['join','leave'].includes(edit.kind) ? 'members'
-          : ['pause','resume'].includes(edit.kind) ? 'playback' : 'queue';
+          : ['pause','resume','seek'].includes(edit.kind) ? 'playback' : 'queue';
         if (who.queueEventsReady) queueNotice(edit.sender + ' · ' + messages[edit.kind]
           + (edit.title ? ' · ' + edit.title : ''), category);
       }
@@ -749,6 +793,11 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
     session?.transferController?.abort();
     discardCurrentFile(session);
     session = undefined;
+    discordVoice.reset();
+    discordInvites.checked = false;
+    byId('discord-access').hidden = true;
+    clearDiscordRequests();
+    showDiscordInviteStatus('');
     retainedDownload = undefined;
     prepareDownloads([]);
     onRoomStatus(null);
@@ -758,7 +807,7 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
     audio.pause();
     audio.removeAttribute('src');
     audio.load();
-    if (document.fullscreenElement === audio) void document.exitFullscreen().catch(() => {});
+    if (document.fullscreenElement === preview) void document.exitFullscreen().catch(() => {});
     controls.hidden = true;
     byId('connect').hidden = false;
     byId('open').textContent = 'Слушать вместе';
@@ -771,6 +820,7 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
   }
 
   async function connect(join) {
+    if (session || byId('join').disabled) return;
     byId('create').disabled = byId('join').disabled = true;
     try {
       if (!window.__TAURI__) throw Error('Комнаты доступны в приложении Windows.');
@@ -779,7 +829,7 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
       if (join) {
         const invite = /^([a-z0-9-]{1,63})\.([A-Za-z0-9_-]{24})$/.exec(byId('code').value.trim());
         if (!invite) throw Error('Вставь полный код приглашения.');
-        primeAudio();
+        if (navigator.userActivation?.hasBeenActive) primeAudio();
         base = 'https://' + invite[1] + '.trycloudflare.com';
         const path = '/' + invite[2] + '/join?' + new URLSearchParams({ attempt: crypto.randomUUID(), nick: getNickname(), profile: getProfileKey() });
         for (let attempt = 0; attempt < 3; attempt++) {
@@ -803,8 +853,10 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
       byId('invitation').hidden = join;
       byId('open-settings').hidden = join;
       byId('settings').hidden = true;
-      if (!join) byId('invite').value = new URL(publicAddress).hostname.split('.')[0] + '.' + session.code;
+      if (!join) session.invite = byId('invite').value = new URL(publicAddress).hostname.split('.')[0] + '.' + session.code;
+      byId('discord-access').hidden = join;
       controls.hidden = false;
+      discordVoice.render();
       byId('connect').hidden = true;
       if (join) {
         dialog.close();
@@ -832,14 +884,18 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
   };
   async function fullscreen() {
     try {
-      if (document.fullscreenElement === audio) await document.exitFullscreen();
+      if (document.fullscreenElement === preview) await document.exitFullscreen();
       else if (!audio.hidden) {
-        audio.parentElement.hidden = false;
-        await audio.requestFullscreen();
+        preview.hidden = false;
+        await preview.requestFullscreen();
       }
     } catch { show('Не удалось открыть клип на весь экран.'); }
     finally { updatePreview(); }
   }
+  document.addEventListener('pointerdown', () => {
+    const who = session;
+    if (who?.needsPlaybackGesture && who.snapshot?.playing && !who.locallyPaused) applyPlayback(who, who.snapshot, 0);
+  });
   document.addEventListener('fullscreenchange', updatePreview);
   audio.addEventListener('dblclick', fullscreen);
   byId('create').onclick = () => connect(false);
@@ -849,6 +905,86 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
     try { await navigator.clipboard.writeText(invite.value); }
     catch { invite.select(); }
   };
+  function showDiscordInviteStatus(text) {
+    inviteStatus.textContent = text;
+    inviteStatus.hidden = !text;
+  }
+  function removeDiscordRequest(id) {
+    const entry = pendingDiscord.get(id);
+    if (!entry) return;
+    clearTimeout(entry.expiry);
+    entry.row.remove();
+    pendingDiscord.delete(id);
+    discordRequests.hidden = !pendingDiscord.size;
+  }
+  function clearDiscordRequests() {
+    for (const id of pendingDiscord.keys()) removeDiscordRequest(id);
+  }
+  discordInvites.onchange = () => {
+    if (session) session.discordInviteFull = undefined;
+    showDiscordInviteStatus(discordInvites.checked ? 'Готовлю приглашение в Discord…' : '');
+    if (!discordInvites.checked) clearDiscordRequests();
+    onTransportChange();
+  };
+  function discordInvite() {
+    const who = session;
+    if (!who?.host || !who.invite || !who.snapshot || !discordInvites.checked) return null;
+    return { invite: who.invite, members: who.snapshot.members, capacity: who.snapshot.capacity };
+  }
+  function handleDiscordEvent(event) {
+    if (event.type === 'join') {
+      if (!/^[a-z0-9-]{1,63}\.[A-Za-z0-9_-]{24}$/.test(event.invite)) return;
+      if (!dialog.open) dialog.showModal();
+      if (session) {
+        show('Выйди из текущей комнаты, чтобы принять приглашение Discord.');
+        return;
+      }
+      byId('show-join').click();
+      byId('code').value = event.invite;
+      void connect(true);
+      return;
+    }
+    if (!discordInvites.checked) return;
+    if (event.type === 'invite-ready') {
+      if (!session?.discordInviteFull) showDiscordInviteStatus('Отправь приглашение через «+» в чате Discord.');
+      return;
+    }
+    if (event.type === 'invite-waiting') {
+      if (!session?.discordInviteFull) showDiscordInviteStatus('Ожидаю настольный Discord…');
+      return;
+    }
+    if (event.type === 'registration-error') {
+      showDiscordInviteStatus('Windows не зарегистрировала открытие приглашений Discord.');
+      return;
+    }
+    if (event.type === 'reply-error') {
+      showDiscordInviteStatus('Discord не принял ответ. Возможно, запрос уже истёк.');
+      return;
+    }
+    if (event.type === 'unavailable') {
+      showDiscordInviteStatus('Discord не принял приглашения в карточке. Код комнаты доступен выше.');
+      return;
+    }
+    const room = discordInvite();
+    if (event.type !== 'request' || !room || !/^\d{17,20}$/.test(event.userId) || pendingDiscord.has(event.userId)) return;
+    const row = el('div', 'room-member');
+    const actions = el('div', 'settings-actions');
+    for (const [label, accept] of [['Впустить', true], ['Отклонить', false]]) {
+      const button = el('button', 'shortcut-key', label);
+      button.type = 'button';
+      button.onclick = async () => {
+        removeDiscordRequest(event.userId);
+        try { await window.__TAURI__.core.invoke('discord_room_reply', { userId: event.userId, accept }); }
+        catch (error) { showDiscordInviteStatus(String(error)); }
+      };
+      actions.append(button);
+    }
+    row.append(el('span', '', event.name), actions);
+    discordRequests.append(row);
+    discordRequests.hidden = false;
+    pendingDiscord.set(event.userId, { row, expiry: setTimeout(() => removeDiscordRequest(event.userId), 30000) });
+    queueNotice('Discord · ' + event.name + ' просит войти в комнату', 'members');
+  }
   async function leave() {
     const who = session;
     if (!who) return;
@@ -913,6 +1049,7 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
   }
 
   return {
+    discordInvite, handleDiscordEvent,
     async framePath() {
       const track = session?.snapshot?.tracks.find(item => item.id === session.snapshot.current);
       if (!track?.video || !session || session.host) return undefined;
@@ -923,7 +1060,7 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
       const { position, playing } = session.snapshot;
       session.frameSeek = { position, playing, expires: performance.now() + 1500 };
     },
-    editSharedQueue,
+    editSharedQueue, seekShared,
     removeSelected,
     upcomingIds() {
       const snapshot = session?.snapshot;

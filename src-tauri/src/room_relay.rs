@@ -20,6 +20,7 @@ struct Relay {
     node: Child,
     tunnel: Option<Child>,
     storage: PathBuf,
+    local_port: u16,
 }
 
 impl Drop for Relay {
@@ -64,6 +65,7 @@ fn find_line<T>(
 }
 
 fn start(app: AppHandle) -> Result<Connection, String> {
+    crate::discord_voice::close();
     let mut state = RELAY.lock().map_err(|_| "Не удалось запустить комнату.")?;
     *state = None;
     let executable = std::env::current_exe().map_err(|_| "Не найдена папка плеера.")?;
@@ -90,12 +92,14 @@ fn start(app: AppHandle) -> Result<Connection, String> {
         node,
         tunnel: None,
         storage,
+        local_port: 0,
     };
     let port_key = find_line(lines(relay.node.stdout.take().unwrap()), 5, |line| {
         let (port, key) = line.strip_prefix("PLAYER_RELAY ")?.split_once(' ')?;
         Some((port.parse::<u16>().ok()?, key.to_owned()))
     })
     .ok_or("Не удалось открыть локальную комнату.")?;
+    relay.local_port = port_key.0;
     let local = format!("http://127.0.0.1:{}", port_key.0);
     let tunnel = Command::new(runtime.join("cloudflared.exe"))
         .args(["tunnel", "--protocol", "http2", "--url", &local])
@@ -140,9 +144,15 @@ pub async fn start_room_relay(window: tauri::WebviewWindow) -> Result<Connection
 }
 
 pub fn close() {
+    crate::discord_voice::close();
     if let Ok(mut state) = RELAY.lock() {
         *state = None;
     }
+}
+
+pub(crate) fn local_address() -> Option<String> {
+    let state = RELAY.lock().ok()?;
+    Some(format!("http://127.0.0.1:{}", state.as_ref()?.local_port))
 }
 
 #[tauri::command]

@@ -2,6 +2,8 @@
 
 mod audio_session;
 mod desktop_features;
+mod discord_presence;
+mod discord_voice;
 mod media;
 mod taskbar;
 mod waveform;
@@ -64,6 +66,33 @@ fn open_library_folder(app: AppHandle, path: String) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn open_player_releases(window: tauri::WebviewWindow) -> Result<(), String> {
+    use windows::{
+        core::{w, PCWSTR},
+        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+    };
+
+    if window.label() != "main" {
+        return Err("Обновления доступны в главном окне.".into());
+    }
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            w!("https://github.com/officialkrutoi/krutoy-player/releases/latest"),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result.0 as isize > 32 {
+        Ok(())
+    } else {
+        Err("Не удалось открыть GitHub в браузере.".into())
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -630,9 +659,6 @@ fn main() {
                     }
                 }
                 let _ = window.hide();
-                if let Some(main) = window.app_handle().get_webview_window("main") {
-                    let _ = main.eval("window.clearTrackHistory?.()");
-                }
                 return;
             }
             if let (Some(panel), tauri::WindowEvent::CloseRequested { api, .. }) =
@@ -649,6 +675,7 @@ fn main() {
                 }
             }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                discord_presence::close();
                 room_relay::close();
                 room_files::close();
                 window.app_handle().exit(0);
@@ -658,6 +685,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             reveal_track,
             open_library_folder,
+            open_player_releases,
             room_relay::start_room_relay,
             room_relay::stop_room_relay,
             room_files::room_file_size,
@@ -668,6 +696,13 @@ fn main() {
             taskbar::update_taskbar,
             taskbar::set_popup_shortcuts,
             close_panel_window,
+            discord_presence::discord_presence_update,
+            discord_presence::discord_room_reply,
+            discord_voice::discord_bot_configure,
+            discord_voice::discord_bot_icon,
+            discord_voice::discord_voice_resolve_invite,
+            discord_voice::discord_voice_start,
+            discord_voice::discord_voice_stop,
             telegram::telegram_token,
             telegram::telegram_request,
             desktop_features::notify_track,

@@ -48,6 +48,14 @@ export class PlaybackQueue {
     this.insert([track], position);
   }
 
+  prependHistory(tracks) {
+    if (!this.current || !tracks.length) return;
+    const entries = tracks.map(track => this.#entry(track, false));
+    this.entries.unshift(...entries);
+    this.#original.unshift(...entries.map(entry => entry.id));
+    this.position += entries.length;
+  }
+
   insert(tracks, position = this.entries.length) {
     const entries = tracks.map(track => this.#entry(track, true));
     const neighbor = this.entries[position];

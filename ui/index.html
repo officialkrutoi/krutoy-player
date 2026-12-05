@@ -14,6 +14,7 @@
       <button class="icon-button" id="history-back" type="button" title="Назад" aria-label="Назад" data-icon="back" disabled></button>
       <button class="icon-button" id="history-forward" type="button" title="Вперёд" aria-label="Вперёд" data-icon="forward" disabled></button>
       <button class="wordmark" id="home" type="button" title="Мои альбомы"><span class="brand-icon" data-icon="audio"></span><span id="player-name">Крутой Player</span></button>
+      <button class="shortcut-key" id="check-updates" type="button" title="Проверить обновления" aria-label="Проверить обновления" aria-haspopup="dialog"><span data-icon="refresh"></span><span class="update-button-label">Проверить обновления</span></button>
     </div>
     <div class="search-box">
       <label class="search"><span data-icon="search"></span><input id="search" type="search" autocomplete="off" placeholder="Альбом, артист или трек" aria-label="Поиск в библиотеке"></label>
@@ -68,6 +69,11 @@
         <button type="button" data-view="amv" aria-pressed="false">AMV</button>
         <button type="button" data-view="edit" aria-pressed="false">Эдиты</button>
         <button type="button" data-view="artists" aria-pressed="false">Исполнители</button>
+        </div>
+        <button class="icon-button" id="browse-layout-toggle" type="button" title="Вид разделов" aria-label="Вид разделов" aria-controls="browse-layout-menu" aria-expanded="false" data-icon="grid"></button>
+        <div class="library-layout-menu" id="browse-layout-menu" hidden>
+          <label class="settings-toggle"><input id="browse-combine-videos" type="checkbox"> AMV и эдиты вместе</label>
+          <label class="settings-toggle"><input id="browse-show-pins" type="checkbox" checked> Закрепы в начале списка</label>
         </div>
         <button class="icon-button" id="fullscreen-albums" type="button" title="Развернуть центральную панель" aria-label="Развернуть центральную панель" data-icon="expand"></button>
       </nav>
@@ -147,6 +153,17 @@
         <video id="room-audio" crossorigin="anonymous" playsinline preload="auto"></video>
         <img id="room-preview-cover" alt="" referrerpolicy="no-referrer" hidden>
         <strong id="room-preview-title"></strong>
+        <div class="full-controls" id="room-full-controls">
+          <div class="timeline">
+            <span id="room-full-elapsed">0:00</span>
+            <div class="waveform-control">
+              <canvas aria-hidden="true"></canvas>
+              <span class="waveform-tooltip" aria-hidden="true" hidden></span>
+              <input id="room-full-seek" aria-label="Перемотка клипа в комнате" type="range" min="0" max="0" value="0" step="0.1" disabled>
+            </div>
+            <span id="room-full-duration">0:00</span>
+          </div>
+        </div>
       </div>
       <div class="queue-content" id="queue-content" hidden></div>
       <div class="queue-content track-history-content" id="track-history-content" hidden>
@@ -257,6 +274,16 @@
     </form>
   </dialog>
   <div id="drop-zone" class="drop-zone" popover="manual"><span data-icon="folder"></span><span id="drop-zone-label"></span></div>
+  <dialog id="update-dialog" aria-labelledby="update-title">
+    <form method="dialog">
+      <h2 id="update-title">Обновления плеера</h2>
+      <p id="update-status" role="status"></p>
+      <div class="dialog-actions">
+        <button type="submit" autofocus>Закрыть</button>
+        <button id="open-update-release" class="accent-button" type="button" hidden>Открыть GitHub</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="tags-dialog" aria-labelledby="tags-title">
     <form id="tags-form" method="dialog">
       <h2 id="tags-title">Теги и настроение</h2>
@@ -367,10 +394,29 @@
         </div>
         <p id="telegram-status" role="status"></p>
       </div></section>
+      <details class="settings-section"><summary>Статус в Discord</summary><div class="settings-section-content">
+        <label class="settings-toggle"><input id="discord-presence-enabled" type="checkbox"> Показывать статус плеера</label>
+        <label>Текст статуса<select id="discord-status-text"><option value="player">Название плеера</option><option value="artist">Исполнитель</option></select></label>
+        <label>Application ID<input id="discord-application-id" inputmode="numeric" maxlength="20" autocomplete="off" spellcheck="false"></label>
+        <label class="settings-toggle"><input id="discord-share-artwork" type="checkbox" checked> Показывать обложку по временной ссылке Cloudflare</label>
+        <p>Видимость статуса настраивается в Discord в разделе «Трансляция активности».</p>
+        <p id="discord-presence-status" role="status"></p>
+      </div></details>
+      <details class="settings-section"><summary>Discord-бот</summary><div class="settings-section-content">
+        <label>Голосовой канал или приглашение<input id="discord-bot-channel" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://discord.com/channels/…"></label>
+        <label>Токен бота<input id="discord-bot-token" type="password" autocomplete="off" spellcheck="false"></label>
+        <div class="settings-actions">
+          <button class="shortcut-key" id="discord-bot-save" type="button">Сохранить</button>
+          <button class="shortcut-key" id="discord-bot-invite" type="button">Скопировать ссылку добавления бота</button>
+          <button class="shortcut-key" id="discord-bot-icon" type="button">Загрузить значок плеера в Discord</button>
+          <button class="shortcut-key" id="discord-bot-forget" type="button">Удалить токен</button>
+        </div>
+        <p id="discord-bot-status" role="status"></p>
+      </div></details>
       <details class="settings-section" open data-open-by-default><summary>Папки медиатеки</summary><div class="settings-section-content">
         <div id="library-storage-summary" aria-live="polite"></div>
         <div class="settings-actions"><button class="shortcut-key" id="import-folder-settings" type="button">Папка для импорта файлов</button></div>
-        <div class="folder-list" id="folder-list"></div>
+        <ul class="folder-list" id="folder-list" aria-label="Подключённые папки"></ul>
         <div class="settings-actions">
           <button class="accent-button" id="add" type="button"><span data-icon="plus"></span> Подключить папки</button>
           <button class="icon-button" id="refresh" type="button" title="Обновить медиатеку. Shift + клик перечитает все файлы." aria-label="Обновить медиатеку" data-icon="refresh"></button>
@@ -423,6 +469,11 @@
           <label>Код приглашения<input id="room-invite" readonly></label>
           <button class="shortcut-key" id="room-copy" type="button">Скопировать код</button>
         </div>
+        <div id="room-discord-access" class="settings-section-content" hidden>
+          <label class="settings-toggle"><input id="room-discord-invites" type="checkbox"> Приглашения в Discord</label>
+          <p id="room-discord-invite-status" role="status" hidden></p>
+          <div id="room-discord-requests" class="settings-section-content" hidden></div>
+        </div>
         <div class="settings-head room-session-head"><p id="room-members"></p>
           <button class="icon-button" id="room-open-settings" type="button" aria-label="Настройки комнаты" title="Настройки комнаты" data-icon="settings" hidden></button>
         </div>
@@ -431,6 +482,10 @@
           <div id="room-participants"></div>
         </section>
         <div id="room-proposals" hidden></div>
+        <div id="room-discord" class="settings-section-content" hidden>
+          <div class="settings-actions"><button class="shortcut-key" id="room-discord-toggle" type="button">Транслировать в Discord</button></div>
+          <p id="room-discord-status" role="status" hidden></p>
+        </div>
         <div class="settings-actions">
           <button class="shortcut-key" id="room-leave" type="button">Выйти</button>
         </div>
