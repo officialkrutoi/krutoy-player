@@ -56,6 +56,20 @@ export class PlaybackQueue {
     this.position += entries.length;
   }
 
+  beforeCurrent(track) {
+    if (!this.current) {
+      this.insert([track], 0);
+      return this.entries[0];
+    }
+    const previous = this.entries[this.position - 1];
+    if (previous?.track === track) return previous;
+    const entry = this.#entry(track, false);
+    const originalPosition = this.#original.indexOf(this.current.id);
+    this.#original.splice(originalPosition, 0, entry.id);
+    this.entries.splice(this.position, 0, entry);
+    return entry;
+  }
+
   insert(tracks, position = this.entries.length) {
     const entries = tracks.map(track => this.#entry(track, true));
     const neighbor = this.entries[position];

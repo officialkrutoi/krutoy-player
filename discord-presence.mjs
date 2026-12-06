@@ -214,7 +214,8 @@ function publish() {
   const value = activity();
   const key = JSON.stringify(value);
   if (key === lastActivity || (!value && lastActivity === undefined)) return;
-  const remaining = lastUpdate + 4100 - Date.now();
+  const withdrawingInvite = Boolean(publishedInvite && publishedInvite !== value?.secrets?.join);
+  const remaining = withdrawingInvite ? 0 : lastUpdate + 4100 - Date.now();
   if (remaining > 0) {
     sendTimer = setTimeout(publish, remaining);
     return;
@@ -250,6 +251,8 @@ function connect(index = 0) {
       if (payload?.evt === 'READY' && !ready) {
         ready = true;
         pipe.setTimeout(0);
+        const userId = payload.data?.user?.id;
+        if (typeof userId === 'string' && /^\d{17,20}$/.test(userId)) roomEvent('account', { userId });
         for (const evt of ['ACTIVITY_JOIN', 'ACTIVITY_JOIN_REQUEST']) {
           pipe.write(frame(1, { cmd: 'SUBSCRIBE', evt, nonce: String(++sequence) }));
         }

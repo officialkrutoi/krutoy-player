@@ -35,6 +35,8 @@ async function readManifest(req) {
 }
 
 const permissions = new Set(['review', 'auto', 'blocked']);
+const minCapacity = 2;
+const maxCapacity = 10;
 const canSuggest = (room, key) => room.guests.get(key)?.permission || room.permission;
 function addRoomEvent(room, kind, sender, title = '') {
   room.queueEvents.push({ id: token(), kind, sender, title });
@@ -85,6 +87,7 @@ function publicState(room, host = false, guestKey) {
     hostName: room.hostName,
     supportsFileTransfers: true,
     supportsSharedSeek: true,
+    supportsSharedSkip: true,
     discordBroadcast: Boolean(room.discordBroadcast),
     playbackPresence: [
       { name: room.hostName, self: host, state: !playback.current ? 'idle'
@@ -114,7 +117,7 @@ function publicState(room, host = false, guestKey) {
     ...(host && { proposals: [...proposals.values()].filter(item => item.approved || item.state === 'ready')
       .map(item => ({ id: item.id, title: item.title, artist: item.artist, duration: item.duration, video: item.video,
         approved: item.approved, extension: item.extension, sender: item.sender, thumb: item.thumb,
-        cover: Boolean(item.cover && item.cover.received === item.cover.size), before: item.before, transfer: transferState(item),
+        cover: Boolean(item.cover && item.cover.received === item.cover.size), before: item.before, previous: item.previous, transfer: transferState(item),
         localMedia: item.state === 'ready' ? item.media.path : undefined })) }),
   };
 }
@@ -189,6 +192,37 @@ function expireGuests(room) {
   }
 }
 
+function joinPage(req, res, code, room) {
+  if (room) expireGuests(room);
+  const invite = room?.inviteHost && room.inviteHost + '.' + code;
+  const full = room && room.guests.size >= room.capacity - 1;
+  const title = !invite ? 'Комната закрыта' : full ? 'В комнате нет свободных мест' : 'Слушать вместе';
+  const action = invite && !full
+    ? `<a href="krutoy-player://join/${invite}">Открыть Крутой Player</a>
+       <p>Если плеер не открылся, вставь этот код в «Слушать вместе».</p><code>${invite}</code>`
+    : '';
+  res.writeHead(!invite ? 404 : full ? 409 : 200, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+    'X-Content-Type-Options': 'nosniff',
+    'X-Robots-Tag': 'noindex, nofollow',
+  });
+  res.end(req.method === 'HEAD' ? undefined : `<!doctype html>
+    <html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>${title} · Крутой Player</title>
+    <style>
+      * { box-sizing: border-box }
+      body { background: #171717; color: #f5f5f5; font: 16px/1.5 system-ui,sans-serif; margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 20px }
+      main { width: min(100%, 480px); background: #222; border: 1px solid #3a3a3a; border-radius: 12px; padding: 26px }
+      h1 { margin: 0 0 18px; font-size: 24px }
+      a { display: inline-block; padding: 8px 14px; border-radius: 8px; background: #f1f1f1; color: #171717; font-weight: 650; text-decoration: none }
+      a:hover { background: #dcdcdc }
+      p, code { color: #bdbdbd }
+      code { overflow-wrap: anywhere }
+    </style>
+    <main><h1>${title}</h1>${action}</main></html>`);
+}
+
 const server = createServer(async (req, res) => {
   if (['http://tauri.localhost', 'https://tauri.localhost', 'http://127.0.0.1:1420'].includes(req.headers.origin)) {
     res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
@@ -208,21 +242,27 @@ const server = createServer(async (req, res) => {
     const [, prefix, code, action, id] = url.pathname.split('/');
     const post = req.method === 'POST';
     const key = /^Bearer ([\w-]+)$/.exec(req.headers.authorization || '')?.[1];
+    if (prefix === 'join' && /^[A-Za-z0-9_-]{24}$/.test(code || '') && !action && ['GET', 'HEAD'].includes(req.method)) {
+      return joinPage(req, res, code, rooms.get(code));
+    }
     if (prefix !== 'rooms') return reply(404, {});
     if (!code && post) {
       if (key !== creationKey) return reply(403, {});
       if (rooms.size) return reply(409, { error: 'Комната уже открыта.' });
       const code = token();
       const host = token();
-      const rawCapacity = Number(url.searchParams.get('capacity') || 2);
-      const capacity = Number.isInteger(rawCapacity) ? Math.min(5, Math.max(2, rawCapacity)) : 2;
+      const rawCapacity = Number(url.searchParams.get('capacity') || minCapacity);
+      const capacity = Number.isInteger(rawCapacity)
+        ? Math.min(maxCapacity, Math.max(minCapacity, rawCapacity)) : minCapacity;
       const permission = permissions.has(url.searchParams.get('approval')) ? url.searchParams.get('approval') : 'review';
+      const inviteHost = url.searchParams.get('inviteHost');
       const storage = await mkdtemp(join(process.env.PLAYER_ROOM_STORAGE || tmpdir(), 'room-'));
       if (rooms.size) {
         await rm(storage, { recursive: true, force: true });
         return reply(409, { error: 'Комната уже открыта.' });
       }
-      rooms.set(code, { host, hostProfile: participantId(url.searchParams.get('profile')), hostName: nickname(url.searchParams.get('nick'), 'Ведущий'), queueActions: [], queueEvents: [], capacity, permission, nextGuest: 1, guests: new Map(), tracks: new Map(), streams: new Map(), proposals: new Map(), storage, playback: { current: null, playing: false, position: 0, at: Date.now() } });
+      rooms.set(code, { host, inviteHost: /^[a-z0-9-]{1,63}$/.test(inviteHost || '') ? inviteHost : null,
+        hostProfile: participantId(url.searchParams.get('profile')), hostName: nickname(url.searchParams.get('nick'), 'Ведущий'), queueActions: [], queueEvents: [], capacity, permission, nextGuest: 1, guests: new Map(), tracks: new Map(), streams: new Map(), proposals: new Map(), storage, playback: { current: null, playing: false, position: 0, at: Date.now() } });
       return reply(201, { code, key: host, host: true });
     }
     const room = rooms.get(code);
@@ -267,15 +307,6 @@ const server = createServer(async (req, res) => {
     }
     const isHost = key === room.host;
     if (!isHost && !room.guests.has(key)) return reply(403, {});
-    if (action === 'discord-source' && req.method === 'GET') {
-      if (!isHost) return reply(403, {});
-      const { current, playing, position, at } = room.playback;
-      const track = room.tracks.get(current);
-      const upload = room.proposals.get(track?.proposal);
-      const path = track?.mime && (upload ? upload.state === 'ready' && upload.media.path : track.path);
-      return reply(200, { current, playing: playing && room.discordPlayable, position, at,
-        duration: track?.duration, path: path || null, waiting: Boolean(room.readiness || playing && !room.discordPlayable) });
-    }
     if (!isHost) {
       const guest = room.guests.get(key);
       guest.seen = Date.now();
@@ -293,6 +324,18 @@ const server = createServer(async (req, res) => {
       room.readiness.guests.add(key);
       return reply(200, {});
     }
+    if (action === 'capacity' && post && isHost) {
+      const { capacity } = await readManifest(req);
+      if (rooms.get(code) !== room) return reply(404, { error: 'Комната закрыта.' });
+      if (!Number.isInteger(capacity) || capacity < minCapacity || capacity > maxCapacity) {
+        return reply(400, { error: 'Введи целое число от 2 до 10.' });
+      }
+      if (capacity <= room.guests.size) {
+        return reply(409, { error: 'В комнате уже ' + (1 + room.guests.size) + ' чел.' });
+      }
+      room.capacity = capacity;
+      return reply(200, publicState(room, true));
+    }
     if (action === 'queue-added' && post && isHost) {
       const { title } = await readManifest(req);
       addRoomEvent(room, 'add', room.hostName, String(title || '').slice(0, 200));
@@ -307,17 +350,20 @@ const server = createServer(async (req, res) => {
       const ids = new Set(room.tracks.keys());
       ids.delete(room.playback.current);
       const seek = edit?.kind === 'seek';
+      const step = ['previous', 'next'].includes(edit?.kind);
       const playback = seek || ['pause', 'resume'].includes(edit?.kind);
       const needsTracks = ['remove', 'move'].includes(edit?.kind);
       const tracks = new Set(Array.isArray(edit?.tracks) ? edit.tracks : [edit?.track]);
-      if ((!playback && !needsTracks && edit?.kind !== 'clear') || (playback ? !room.playback.current : !ids.size)
+      if ((!step && !playback && !needsTracks && edit?.kind !== 'clear')
+        || (!step && (playback ? !room.playback.current : !ids.size))
+        || (step && !(edit.kind === 'next' ? room.playback.canNext : room.playback.canPrevious))
         || (needsTracks && (!tracks.size || tracks.size > ids.size || [...tracks].some(id => !ids.has(id))))
         || (edit.kind === 'move' && (!ids.has(edit.anchor) || tracks.has(edit.anchor)))
         || (seek && (edit.track !== room.playback.current || !Number.isFinite(edit.position) || edit.position < 0))) {
         return reply(409, { error: 'Очередь уже изменилась.' });
       }
       const sender = isHost ? room.hostName : room.guests.get(key).name;
-      const track = seek ? room.playback.current : tracks.values().next().value;
+      const track = seek || step ? room.playback.current : tracks.values().next().value;
       const duration = room.tracks.get(track)?.duration;
       room.queueActions.push({ id: token(), kind: edit.kind, track, ...(needsTracks && { tracks: [...tracks] }), anchor: edit.anchor, after: edit.after === true,
         ...(seek && { position: Math.min(edit.position, duration > 0 ? duration : edit.position) }),
@@ -353,6 +399,10 @@ const server = createServer(async (req, res) => {
       if (rooms.get(code) !== room || !room.guests.has(key) || permission === 'blocked') {
         return reply(403, { error: 'Ведущий отключил добавление треков.' });
       }
+      const previous = entry.previous && { current: entry.previous.current };
+      if (previous && (permission !== 'auto' || room.playback.canPrevious || previous.current !== room.playback.current)) {
+        return reply(409, { error: 'История комнаты изменилась. Нажми «Предыдущий трек» ещё раз.' });
+      }
       const extension = entry?.ext;
       const mime = formats.get(extension);
       const validSize = size => Number.isSafeInteger(size) && size > 0;
@@ -364,12 +414,12 @@ const server = createServer(async (req, res) => {
       const media = { path: join(room.storage, id + extension), mime, size: entry.size, received: 0 };
       const cover = entry.cover && { path: join(room.storage, id + '.cover'), mime: entry.cover.mime, size: entry.cover.size, received: 0 };
       const before = permission === 'auto' && entry.before !== room.playback.current && room.tracks.has(entry.before) ? entry.before : undefined;
-      const proposal = { id, mime, extension, media, cover, approved: permission === 'auto', before, owner: key,
+      const proposal = { id, mime, extension, media, cover, approved: permission === 'auto', before, previous, owner: key,
         state: 'loading', controller: new AbortController(), thumb: thumbnail(entry.thumb), sender: room.guests.get(key).name,
         title: String(entry.title || 'Трек').slice(0, 200), artist: String(entry.artist || '').slice(0, 150),
         duration: Number.isFinite(entry.duration) ? Math.max(0, entry.duration) : 0, video: mime.startsWith('video/') || ['.rm', '.rmvb'].includes(extension) };
       room.proposals.set(id, proposal);
-      if (proposal.approved) addRoomEvent(room, 'add', proposal.sender, proposal.title);
+      if (proposal.approved) addRoomEvent(room, previous ? 'previous' : 'add', proposal.sender, proposal.title);
       return reply(201, { id, approved: proposal.approved });
     }
     if (['piece', 'cancel-transfer', 'preview'].includes(action) && post && !isHost) {
@@ -515,12 +565,13 @@ const server = createServer(async (req, res) => {
     } else room.readiness = null;
     room.playback = {
       current, playing: Boolean(current && value.playing === true && !room.readiness),
+      canPrevious: value.canPrevious === true,
+      canNext: value.canNext === true,
       position: current && Number.isFinite(value.position) ? Math.max(0, value.position) : 0,
       seekRevision: current && Number.isSafeInteger(value.seekRevision) ? value.seekRevision : 0,
       peaks: Array.isArray(value.peaks) ? value.peaks.slice(0, 512).map(v => Math.max(0, Math.min(255, Number(v) || 0))) : [],
       at: Date.now(),
     };
-    room.discordPlayable = value.discordPlayable !== false;
     room.discordBroadcast = value.discordBroadcast === true;
     return reply(200, publicState(room, true));
   } catch {

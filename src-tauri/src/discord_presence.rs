@@ -5,7 +5,7 @@ use std::{
     os::windows::process::CommandExt,
     path::PathBuf,
     process::{Child, ChildStdin, Command, Stdio},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     thread,
     time::Duration,
 };
@@ -46,7 +46,7 @@ struct PresenceUpdate {
     artist_status: bool,
 }
 
-fn is_invite(invite: &str) -> bool {
+pub(crate) fn is_invite(invite: &str) -> bool {
     invite.split_once('.').is_some_and(|(host, code)| {
         (1..=63).contains(&host.len())
             && host
@@ -59,9 +59,9 @@ fn is_invite(invite: &str) -> bool {
     })
 }
 
-fn register_discord_protocol(id: &str) -> windows::core::Result<()> {
+pub(crate) fn register_player_protocol(scheme: &str) -> windows::core::Result<()> {
     let exe = std::env::current_exe()?;
-    let key = format!("Software\\Classes\\discord-{id}");
+    let key = format!("Software\\Classes\\{scheme}");
     let key_name: Vec<u16> = key.encode_utf16().chain([0]).collect();
     let command_key: Vec<u16> = format!("{key}\\shell\\open\\command")
         .encode_utf16()
@@ -108,6 +108,7 @@ struct Bridge {
     client_id: String,
     child: Child,
     input: Option<ChildStdin>,
+    desktop_user: Arc<Mutex<Option<String>>>,
 }
 
 impl Drop for Bridge {
@@ -127,7 +128,7 @@ impl Drop for Bridge {
 impl Bridge {
     fn start(window: WebviewWindow, client_id: String) -> Result<Self, String> {
         let (node, script, runtime) = node_script("discord-presence.mjs")?;
-        if register_discord_protocol(&client_id).is_err() {
+        if register_player_protocol(&format!("discord-{client_id}")).is_err() {
             let _ = window.emit(
                 "discord-room-event",
                 (&client_id, json!({"type":"registration-error"})),
@@ -144,27 +145,43 @@ impl Bridge {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|error| format!("Не удалось запустить связь с Discord. {error}"))?;
+        let desktop_user = Arc::new(Mutex::new(None));
         let mut bridge = Self {
             client_id,
             child,
             input: None,
+            desktop_user: Arc::clone(&desktop_user),
         };
         bridge.input = bridge.child.stdin.take();
         let output = bridge.child.stdout.take().ok_or("Discord не запустился.")?;
         let id = bridge.client_id.clone();
         thread::spawn(move || {
             for line in BufReader::new(output).lines().map_while(Result::ok) {
+                if line == "waiting" {
+                    if let Ok(mut user) = desktop_user.lock() {
+                        *user = None;
+                    }
+                }
                 if matches!(
                     line.as_str(),
                     "connected" | "waiting" | "rejected" | "cover-unavailable"
                 ) {
                     let _ = window.emit("discord-presence-status", (&id, line));
                 } else if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                    if value["type"] == "account" {
+                        if let Ok(mut user) = desktop_user.lock() {
+                            *user = value["userId"].as_str().map(str::to_owned);
+                        }
+                        continue;
+                    }
                     if value["type"] == "join" && value["invite"].as_str().is_some_and(is_invite) {
                         let _ = crate::desktop_features::reveal_main(window.app_handle());
                     }
                     let _ = window.emit("discord-room-event", (&id, value));
                 }
+            }
+            if let Ok(mut user) = desktop_user.lock() {
+                *user = None;
             }
         });
         Ok(bridge)
@@ -175,6 +192,12 @@ impl Bridge {
         serde_json::to_writer(&mut *pipe, value).map_err(|error| error.to_string())?;
         pipe.write_all(b"\n").map_err(|error| error.to_string())
     }
+}
+
+pub(crate) fn desktop_user() -> Option<String> {
+    let state = PRESENCE.lock().ok()?;
+    let user = state[0].as_ref()?.desktop_user.lock().ok()?;
+    user.clone()
 }
 
 pub(crate) fn node_script(name: &str) -> Result<(PathBuf, PathBuf, PathBuf), String> {
@@ -271,7 +294,7 @@ pub async fn discord_presence_update(
         artist_status: artist_status.unwrap_or(false),
         room: room.filter(|room| {
             is_invite(&room.invite)
-                && (2..=5).contains(&room.capacity)
+                && (2..=10).contains(&room.capacity)
                 && (1..=room.capacity).contains(&room.members)
         }),
     };

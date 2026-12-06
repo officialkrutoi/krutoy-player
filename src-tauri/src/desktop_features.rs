@@ -35,6 +35,7 @@ pub fn request_quit(app: &AppHandle) {
         if main.eval(quit).is_ok() { return; }
     }
     crate::discord_presence::close();
+    crate::discord_voice::close();
     crate::room_relay::close();
     crate::room_files::close();
     app.exit(0);
@@ -102,6 +103,7 @@ pub fn install_tray(app: &AppHandle, title: &str) -> tauri::Result<()> {
 pub fn quit_player(window: WebviewWindow) {
     if window.label() == "main" {
         crate::discord_presence::close();
+        crate::discord_voice::close();
         crate::room_relay::close();
         crate::room_files::close();
         window.app_handle().exit(0);

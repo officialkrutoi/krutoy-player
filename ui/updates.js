@@ -8,58 +8,65 @@ function stableVersion(tag) {
   return parts.every(Number.isSafeInteger) ? { label, parts } : null;
 }
 
+export function displayPlayerVersion(version) {
+  return version.replace(/-dev\.(\d+)$/u, '.$1').replace(/^(\d+\.\d+)\.0$/u, '$1');
+}
+
 export function setupUpdateCheck(appVersion, native) {
   const trigger = document.getElementById('check-updates');
-  const dialog = document.getElementById('update-dialog');
-  const status = document.getElementById('update-status');
-  const openRelease = document.getElementById('open-update-release');
-  let request;
+  const label = trigger.querySelector('.update-button-label');
+  const original = label.textContent;
+  let busy = false;
+  let openRelease = false;
+  let resetTimer;
+
+  function show(text, hint = text, reset = false) {
+    label.textContent = text;
+    trigger.title = hint;
+    if (reset) resetTimer = setTimeout(() => show(original), 5000);
+  }
 
   trigger.addEventListener('click', async () => {
-    request?.abort();
-    const check = new AbortController();
-    request = check;
-    status.textContent = 'Проверяю обновления…';
-    openRelease.hidden = true;
-    dialog.showModal();
+    if (busy) return;
+    busy = true;
+    clearTimeout(resetTimer);
+    const opening = openRelease;
     try {
-      const current = stableVersion(await appVersion);
+      if (opening) {
+        openRelease = false;
+        trigger.removeAttribute('data-update-available');
+        if (native) await native.core.invoke('open_player_releases');
+        else window.open(releasePage, '_blank', 'noopener,noreferrer');
+        show(original);
+        return;
+      }
+
+      show('Проверяю…');
+      trigger.setAttribute('aria-busy', 'true');
+      const current = stableVersion((await appVersion)?.replace(/-dev\.\d+$/u, ''));
       const response = await fetch(releaseApi, {
         headers: { Accept: 'application/vnd.github+json' },
         credentials: 'omit',
         cache: 'no-store',
-        signal: AbortSignal.any([check.signal, AbortSignal.timeout(10000)]),
+        signal: AbortSignal.timeout(10000),
       });
       if (!response.ok) throw new Error('GitHub release unavailable');
       const release = await response.json();
       const latest = stableVersion(release.tag_name);
       if (!latest || release.prerelease || release.draft) throw new Error('Invalid release');
-      if (check.signal.aborted) return;
-
       const different = current ? latest.parts.findIndex((part, index) => part !== current.parts[index]) : -1;
-      const update = different >= 0 && latest.parts[different] > current.parts[different];
-      status.textContent = update
-        ? `Доступна версия ${latest.label}. Сейчас установлена ${current.label}.`
-        : current?.label === latest.label
-          ? `Установлена последняя версия ${current.label}.`
-          : `Последний релиз GitHub — ${latest.label}.${current ? ' Сейчас установлена ' + current.label + '.' : ''}`;
-      openRelease.textContent = update ? 'Скачать на GitHub' : 'Открыть GitHub';
-      openRelease.hidden = current?.label === latest.label;
+      if (current && (different < 0 || latest.parts[different] < current.parts[different])) {
+        show('Последняя версия', 'Последний релиз GitHub — ' + latest.label, true);
+        return;
+      }
+      openRelease = true;
+      trigger.toggleAttribute('data-update-available', true);
+      show('Скачать ' + latest.label, 'Открыть релиз ' + latest.label + ' на GitHub');
     } catch {
-      if (check.signal.aborted) return;
-      status.textContent = 'Не удалось проверить обновления. Попробуй ещё раз или открой GitHub.';
-      openRelease.textContent = 'Открыть GitHub';
-      openRelease.hidden = false;
-    }
-  });
-
-  dialog.addEventListener('close', () => request?.abort());
-  openRelease.addEventListener('click', async () => {
-    try {
-      if (native) await native.core.invoke('open_player_releases');
-      else window.open(releasePage, '_blank', 'noopener,noreferrer');
-    } catch {
-      status.textContent = 'Не удалось открыть GitHub в браузере.';
+      show(opening ? 'Ошибка открытия' : 'Ошибка проверки', 'Нажми, чтобы попробовать ещё раз', true);
+    } finally {
+      busy = false;
+      trigger.removeAttribute('aria-busy');
     }
   });
 }

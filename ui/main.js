@@ -2,10 +2,11 @@ import { albumDuplicateCandidates, markAlbumDuplicates, mergeReleases, normalize
 import { artistKey, resolveArtistCredits, splitCredit, stripArtistAnnotations } from './artist-credits.js';
 import { setTrackAccent } from './theme.js';
 import { setupDiscordPresence } from './discord-presence.js';
+import { setupDiscordVoice } from './discord-voice.js';
 import { animateLayout, animatePage, animateScale, motionEnabled, pressFeedback } from './motion.js';
 import { setupTelegram } from './telegram.js';
 import { report } from './diagnostics.js';
-import { animateQueueChange, queueInsertPreview, queueRowId, queueRowSelector, reorderQueueRow, scrollQueue } from './pointer-reorder.js';
+import { animateQueueChange, queueInsertPreview, queueRowId, queueRowSelector, queueTrackKey, reorderQueueRow, scrollQueue } from './pointer-reorder.js';
 import { setupListeningRoom } from './listening-room.js';
 import { PlaybackQueue } from './playback.js';
 import { mergePeerListening, setupListening, sumListeningStats } from './listening.js';
@@ -14,7 +15,7 @@ import { waveformControl } from './waveform.js';
 import { setupPanels } from './panels.js';
 import { setupNormalization } from './normalization.js';
 import { setupShortcuts } from './shortcuts.js';
-import { setupUpdateCheck } from './updates.js';
+import { displayPlayerVersion, setupUpdateCheck } from './updates.js';
 
 const paths = {
   stats: '<path d="M4 20h16M7 17v-5m5 5V5m5 12V9"/>',
@@ -26,6 +27,7 @@ const paths = {
   pin: '<path d="M12 21v-6m-5 0v-2l2-2V6L8 5V3h8v2l-1 1v5l2 2v2z"/>',
   settings: '<path d="m10 3-.6 2.4-2 .9-2.2-.8-2 3.4 1.7 1.6v3l-1.7 1.6 2 3.4 2.2-.8 2 .9.6 2.4h4l.6-2.4 2-.9 2.2.8 2-3.4-1.7-1.6v-3l1.7-1.6-2-3.4-2.2.8-2-.9L14 3z"/><circle cx="12" cy="12" r="3"/>',
   audio: '<path d="M3 10v4m4-8v12m5-16v20m5-16v12m4-8v4"/>',
+  broadcast: '<circle cx="12" cy="12" r="2"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4m8.4-8.4a6 6 0 0 1 0 8.4M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14"/>',
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
   refresh: '<path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 8a7 7 0 0 1 12-1l2 5M4 12l2 5a7 7 0 0 0 12-1"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
@@ -70,7 +72,7 @@ const appVersion = native ? native.app.getVersion().catch(error => {
 }) : Promise.resolve(null);
 appVersion.then(version => {
   if (!version) return;
-  const name = 'Крутой Player ' + version.replace(/^(\d+\.\d+)\.0$/u, '$1');
+  const name = 'Крутой Player ' + displayPlayerVersion(version);
   document.title = name;
   byId('player-name').textContent = name;
 });
@@ -138,11 +140,20 @@ function randomRank(key) {
   randomRanks.set(key, rank);
   return rank;
 }
-const showLibraryPins = byId('library-show-pins');
-const showBrowsePins = byId('browse-show-pins');
+const defaultPinsFirst = localStorage.getItem('library-show-pins') !== 'false';
+const browsePinKey = (category = view) => 'browse-' + browseView(category) + '-pins-first';
+
+function pinOrderEnabled(key) {
+  const saved = localStorage.getItem(key);
+  return saved === null ? defaultPinsFirst : saved === 'true';
+}
+
+function syncPinOrderButton(id, enabled) {
+  const control = byId(id);
+  control.setAttribute('aria-pressed', String(enabled));
+  control.title = enabled ? 'Выключить закрепы в начале списка' : 'Включить закрепы в начале списка';
+}
 const combineLibraryReleases = byId('library-combine-releases');
-showLibraryPins.checked = localStorage.getItem('library-show-pins') !== 'false';
-showBrowsePins.checked = showLibraryPins.checked;
 combineLibraryReleases.checked = localStorage.getItem('library-combine-releases') === 'true';
 const albumOrders = [['recent', 'Недавние'], ['added', 'Недавно добавленные'], ['title', 'По алфавиту'], ['artist', 'По автору'], ['year', 'По дате выпуска'], randomOption];
 const albumPlays = new Map(Object.entries(JSON.parse(localStorage.getItem('album-plays') || '{}')));
@@ -172,6 +183,7 @@ let roomSeekRevision = 0;
 let pendingPlayback;
 let listeningRoom;
 let updateDiscordPresence;
+let discordVoice;
 let trackOpen = false;
 let trackReturn;
 const timelines = [seek, fullSeek, trackSeek, roomFullSeek];
@@ -498,22 +510,22 @@ function albumIsPinned(album) {
   return pinnedAlbums.has(album.id) || album.aliases?.some(id => pinnedAlbums.has(id)) || false;
 }
 
-function sortedAlbums() {
+function sortedAlbums(sort = order, pinsFirst = pinOrderEnabled(browsePinKey())) {
   return [...albums].sort((a, b) => {
-    const pinned = showLibraryPins.checked ? Number(albumIsPinned(b)) - Number(albumIsPinned(a)) : 0;
+    const pinned = pinsFirst ? Number(albumIsPinned(b)) - Number(albumIsPinned(a)) : 0;
     if (pinned) return pinned;
-    if (showLibraryPins.checked && albumIsPinned(a)) {
+    if (pinsFirst && albumIsPinned(a)) {
       const rank = (pinnedAlbumOrder.get(a.id) ?? Infinity) - (pinnedAlbumOrder.get(b.id) ?? Infinity);
       if (rank) return rank;
     }
-    if (order === 'random') return randomRank(a.id) - randomRank(b.id);
-    if (order === 'recent') {
+    if (sort === 'random') return randomRank(a.id) - randomRank(b.id);
+    if (sort === 'recent') {
       const difference = (albumPlays.get(b.id) || 0) - (albumPlays.get(a.id) || 0);
       if (difference) return difference;
     }
-    if (order === 'added' && a.added !== b.added) return b.added - a.added;
-    if (order === 'artist') return collator.compare(a.artist, b.artist) || collator.compare(a.title, b.title);
-    if (order === 'year') return (b.year || 0) - (a.year || 0) || collator.compare(a.title, b.title);
+    if (sort === 'added' && a.added !== b.added) return b.added - a.added;
+    if (sort === 'artist') return collator.compare(a.artist, b.artist) || collator.compare(a.title, b.title);
+    if (sort === 'year') return (b.year || 0) - (a.year || 0) || collator.compare(a.title, b.title);
     return collator.compare(a.title, b.title) || collator.compare(a.artist, b.artist);
   });
 }
@@ -596,7 +608,8 @@ function albumButton(className, album, staysMounted = false, fromArtist = null) 
   control.dataset.album = album.id;
   control.dataset.selectionKey = 'album:' + album.id;
   control.dataset.selected = String(selection.has(control.dataset.selectionKey));
-  const displayPin = showLibraryPins.checked && albumIsPinned(album);
+  const pinKey = staysMounted ? libraryLayoutKey('pins-first') : browsePinKey();
+  const displayPin = pinOrderEnabled(pinKey) && albumIsPinned(album);
   control.dataset.pinned = String(displayPin);
   queueDragSource(control, () => selection.has(control.dataset.selectionKey)
     ? albums.filter(item => selection.has('album:' + item.id)).flatMap(albumVisibleTracks) : albumVisibleTracks(album));
@@ -1068,7 +1081,7 @@ function releaseMode(album) {
   return size === 1 ? 'singles' : size <= 3 ? 'eps' : 'albums';
 }
 function libraryReleases(mode = libraryMode, combine = combineLibraryReleases.checked) {
-  return sortedAlbums().filter(album => {
+  return sortedAlbums(libraryReleaseOrder(mode), pinOrderEnabled(libraryLayoutKey('pins-first', mode))).filter(album => {
     const release = releaseMode(album);
     return !collectionArtist(album) && (release === mode || (mode === 'albums' && combine && release === 'eps'));
   });
@@ -1108,7 +1121,7 @@ byId('library-playlists').addEventListener('dblclick', () => {
 byId('library-list').addEventListener('contextmenu', event => {
   if (!event.defaultPrevented) openContext(event, byId('library-list'), playlistActions([]));
 });
-for (const id of ['cover-viewer', 'settings-dialog', 'stats-dialog', 'room-dialog', 'update-dialog']) {
+for (const id of ['cover-viewer', 'settings-dialog', 'stats-dialog', 'room-dialog']) {
   const dialog = byId(id);
   let pressedBackdrop = false;
   const hitsBackdrop = event => {
@@ -1227,6 +1240,8 @@ function renderLibrary() {
   const list = byId('library-list');
   for (const cover of list.querySelectorAll('.art')) clipFrameObserver.unobserve(cover);
   if (combineLibraryReleases.checked && libraryMode === 'eps') libraryMode = 'albums';
+  const pinsFirst = pinOrderEnabled(libraryLayoutKey('pins-first'));
+  syncPinOrderButton('library-show-pins', pinsFirst);
   byId('library-eps').hidden = combineLibraryReleases.checked;
   byId('library-albums').textContent = combineLibraryReleases.checked ? 'Альбомы и EP' : 'Альбомы';
   byId('library-layout-menu').querySelector('.library-release-options').hidden = libraryMode === 'playlists';
@@ -1251,7 +1266,7 @@ function renderLibrary() {
       };
     });
     items.sort((a, b) => {
-      if (showLibraryPins.checked && Boolean(a.playlist.pinned) !== Boolean(b.playlist.pinned)) return a.playlist.pinned ? -1 : 1;
+      if (pinsFirst && Boolean(a.playlist.pinned) !== Boolean(b.playlist.pinned)) return a.playlist.pinned ? -1 : 1;
       const name = () => collator.compare(a.playlist.name, b.playlist.name);
       if (playlistOrder === 'random') return randomRank(a.playlist.id) - randomRank(b.playlist.id);
       if (playlistOrder === 'recent') return (b.playlist.opened || 0) - (a.playlist.opened || 0) || name();
@@ -1265,7 +1280,7 @@ function renderLibrary() {
         clearTimeout(albumClick);
         if (event.detail === 2) {
           openPlaylist(playlist.id);
-          playSelection(sortTracks(tracks, localStorage.getItem('playlistTrackOrder') || 'original'));
+          playSelection(currentCollectionTracks());
         } else if (event.detail === 1) {
           albumClick = setTimeout(() => openPlaylist(playlist.id), 500);
         } else if (!event.detail) openPlaylist(playlist.id);
@@ -1282,7 +1297,7 @@ function renderLibrary() {
       const labels = node('span', 'list-text');
       labels.append(node('strong', '', playlist.name), node('small', '', artist));
       entry.append(artwork(cover, playlist.name), labels);
-      if (playlist.pinned && showLibraryPins.checked) {
+      if (playlist.pinned && pinsFirst) {
         const badge = node('span', 'album-pin-badge');
         badge.innerHTML = icon('pin');
         badge.title = 'Закреплённый плейлист';
@@ -1442,6 +1457,7 @@ function isTrackPlayClick(event) {
 
 function trackList(tracks, { pageSize = 150, moreLabel = 'Показать ещё', autoLoad = false } = {}) {
   const list = node('div', 'track-list');
+  const pinsFirst = pinOrderEnabled(browsePinKey());
   const columns = trackColumns.get(tracks);
   if (columns) {
     list.dataset.sortKey = columns.key;
@@ -1506,7 +1522,7 @@ function trackList(tracks, { pageSize = 150, moreLabel = 'Показать ещ�
     if (!credits.childElementCount) credits.append(node('small', '', detail));
     const trackName = node('span', 'track-name');
     trackName.append(trackLink);
-    if (showLibraryPins.checked && pinnedTracks.has(folderKey(track.path))) {
+    if (pinsFirst && pinnedTracks.has(folderKey(track.path))) {
       const badge = node('span', 'track-pin-badge');
       badge.innerHTML = icon('pin');
       badge.title = 'Закреплённый трек';
@@ -1614,12 +1630,12 @@ function hostedThumbnail(track, index) {
     }).finally(() => pendingRoomThumbs--);
   }
 }
-async function suggestRoomTrack(track, before) {
+async function suggestRoomTrack(track, before, previous) {
   const source = track.clip || track;
   const coverPath = track.cover || source.cover;
   const coverMime = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp' }[coverPath?.split('.').at(-1).toLowerCase()];
   return listeningRoom.suggest({ title: track.title, artist: labelFor(track), path: source.path, duration: source.duration, video: source.video,
-    coverPath: coverMime ? coverPath : null, coverUrl: coverMime ? mediaUrl(coverPath) : null, coverMime, before,
+    coverPath: coverMime ? coverPath : null, coverUrl: coverMime ? mediaUrl(coverPath) : null, coverMime, before, previous,
     thumb: clipFrames.get(source.path) || roomThumbnails.get(source.path), makeThumbnail: () => roomThumbnail(track) });
 }
 
@@ -1686,7 +1702,9 @@ function beginQueueDrag(control, tracks) {
   const queuePreview = queueInsertPreview(content, tracks, item => {
     const row = node('div', 'queue-row queue-preview-row');
     const label = node('div', 'list-text');
-    label.append(node('strong', '', item.title), node('small', '', labelFor(item)));
+    const artist = labelFor(item);
+    row.dataset.queueTrack = queueTrackKey(item.title, artist);
+    label.append(node('strong', '', item.title), node('small', '', artist));
     row.append(clipArtwork(item, item.album || item.title), label);
     return row;
   });
@@ -1753,9 +1771,9 @@ function beginQueueDrag(control, tracks) {
           }
           target = { showRows: overQueue };
           if (overQueue) {
-            const previewBounds = queuePreview.group.getBoundingClientRect();
-            const insidePreview = queuePreview.visible && event.clientY >= previewBounds.top && event.clientY <= previewBounds.bottom;
             const y = event.clientY - content.getBoundingClientRect().top - content.clientTop;
+            const previewTop = queuePreview.group.offsetTop;
+            const insidePreview = queuePreview.visible && y >= previewTop && y < previewTop + queuePreview.group.offsetHeight;
             const before = [...content.querySelectorAll(queueRowSelector)].find(row => y < row.offsetTop + row.offsetHeight / 2);
             target.before = insidePreview ? queuePreview.group.dataset.before || undefined : before && queueRowId(before);
             queuePreview.group.dataset.before = target.before || '';
@@ -1892,7 +1910,7 @@ function editTags(track) {
   dialog.showModal();
 }
 
-function sortTracks(tracks, sort = trackOrder) {
+function sortTracks(tracks, sort = trackOrder, pinsFirst = pinOrderEnabled(browsePinKey())) {
   const sorted = [...tracks];
   if (sort === 'number-desc') sorted.reverse();
   else if (sort === 'random') sorted.sort((a, b) => randomRank(a.path) - randomRank(b.path));
@@ -1914,7 +1932,7 @@ function sortTracks(tracks, sort = trackOrder) {
     if (sort === 'album') return collator.compare(a.album, b.album) || a.disc - b.disc || (a.number || Infinity) - (b.number || Infinity) || collator.compare(a.title, b.title);
     return (collator.compare(a.title, b.title) || collator.compare(labelFor(a), labelFor(b))) * (sort === 'title-desc' ? -1 : 1);
   });
-  if (showLibraryPins.checked && pinnedTracks.size) {
+  if (pinsFirst && pinnedTracks.size) {
     const pinned = [], rest = [];
     for (const track of sorted) (pinnedTracks.has(folderKey(track.path)) ? pinned : rest).push(track);
     return [...pinned, ...rest];
@@ -2428,8 +2446,9 @@ function searchArtistResults(artists) {
   const results = node('div', 'search-artists');
   const grid = node('div', 'group-grid search-artist-grid');
   const keys = artists.map(artist => 'artist:' + artist.id);
+  const pinsFirst = pinOrderEnabled(browsePinKey());
   const updatePins = () => {
-    for (const card of grid.children) card.dataset.pinned = String(showLibraryPins.checked && pinnedArtists.has(card.dataset.artist));
+    for (const card of grid.children) card.dataset.pinned = String(pinsFirst && pinnedArtists.has(card.dataset.artist));
   };
   artists.forEach((artist, index) => {
     const key = keys[index];
@@ -2628,7 +2647,7 @@ function renderArtistCatalog(content, groups, heading) {
   const ordered = new Map();
   function sortGroups(items, order) {
     if (order === 'random') return [...items].sort((a, b) => randomRank(a.id) - randomRank(b.id));
-    const online = order === 'listening' ? partitionRoomArtistStats().known : null;
+    const online = order === 'listening' ? roomListeningForLocalArtists() : null;
     const listeningTimes = online ? new Map(items.map(group => [group.id, artistListeningSeconds(group, online)])) : null;
     const rank = group => order === 'recent' ? artistVisits.get(group.id) || 0
       : order === 'count' ? group.tracks.length
@@ -2657,12 +2676,13 @@ function renderArtistCatalog(content, groups, heading) {
   function refreshSections() {
     pinned = [];
     regular = [];
+    const pinsFirst = pinOrderEnabled(browsePinKey('artists'));
     for (const group of groups) {
       const isPinned = pinnedArtists.has(group.id);
-      cards.get(group.id).dataset.pinned = String(showLibraryPins.checked && separatePins.checked && isPinned);
+      cards.get(group.id).dataset.pinned = String(pinsFirst && separatePins.checked && isPinned);
       (isPinned ? pinned : regular).push(group);
     }
-    const split = showLibraryPins.checked && separatePins.checked && pinned.length > 0;
+    const split = pinsFirst && separatePins.checked && pinned.length > 0;
     pinnedSection.hidden = !split;
     regularHead.hidden = !split;
     commonActions.hidden = split;
@@ -2866,6 +2886,7 @@ function updateCompactCollection() {
 let browseVisualKey;
 let refreshCollectionBanner;
 function renderMain() {
+  syncPinOrderButton('browse-show-pins', pinOrderEnabled(browsePinKey()));
   refreshCollectionBanner = undefined;
   collectionControls = [];
   compactCollection = null;
@@ -3405,18 +3426,19 @@ function artistQueue(groups) {
 }
 
 function sectionTracks(category = view) {
-  if (view === 'albums') {
+  const pinsFirst = pinOrderEnabled(browsePinKey(category));
+  if (category === 'albums') {
     const matches = sectionMatcher();
-    return sortedAlbums().filter(album => matches(album.title, album.artist)).flatMap(albumVisibleTracks);
+    return sortedAlbums(order, pinsFirst).filter(album => matches(album.title, album.artist)).flatMap(albumVisibleTracks);
   }
   const order = localStorage.getItem(browseTrackSortKey(category)) || (category === 'tracks' ? 'number-asc' : trackOrder);
   const filter = tracks => category === view ? filterSectionTracks(tracks) : tracks;
-  if (Object.hasOwn(videoCategories, category)) return sortTracks(filter(visibleLibraryTracks(browseVideos(category))), order);
-  if (category === 'tracks') return sortTracks(filter(visibleLibraryTracks(allTracks)), order);
-  if (category === 'clips') return sortTracks(filter(visibleLibraryTracks(allTracks.filter(track => track.video || track.clip))), order);
+  if (Object.hasOwn(videoCategories, category)) return sortTracks(filter(visibleLibraryTracks(browseVideos(category))), order, pinsFirst);
+  if (category === 'tracks') return sortTracks(filter(visibleLibraryTracks(allTracks)), order, pinsFirst);
+  if (category === 'clips') return sortTracks(filter(visibleLibraryTracks(allTracks.filter(track => track.video || track.clip))), order, pinsFirst);
   const matches = sectionMatcher();
   const artists = groupTracks().filter(group => matches(group.title, ...(group.aliases || [])));
-  return sortTracks(artistQueue(artists), order);
+  return sortTracks(artistQueue(artists), order, pinsFirst);
 }
 
 const statusPopupEnabled = byId('status-popup-enabled');
@@ -3540,9 +3562,12 @@ function showRoomNotice(message, category) {
   advance();
 }
 let roomListeningState;
+let roomNavigation;
 let sharedListening = new Map();
 let roomArtistListening = {};
+let roomTrackListening = new Map();
 try { roomArtistListening = JSON.parse(localStorage.getItem('room-listening-by-artist')) || {}; } catch {}
+try { roomTrackListening = new Map(Object.entries(JSON.parse(localStorage.getItem('room-listening-by-track')) || {})); } catch {}
 try {
   const saved = localStorage.getItem('room-listening-by-profile');
   if (saved) sharedListening = new Map(Object.entries(JSON.parse(saved)));
@@ -3554,25 +3579,34 @@ try {
 function roomPeers(status) {
   return status?.peerProfiles || (status?.peers || []).map(name => ({ name, listening: true }));
 }
+
+function addRoomTrackTime(totals, title, artist, seconds) {
+  const key = queueTrackKey(normalize(title), normalize(artist));
+  totals.set(key, { title, artist, seconds: (totals.get(key)?.seconds || 0) + seconds });
+}
+
 setInterval(() => {
-  if (!roomListeningState?.playing) return;
-  if (listeningRoom?.isGuest() ? !listeningRoom.transport()?.playing || byId('room-audio').paused : media.paused) return;
-  const count = (table, name) => {
-    if (name) Object.defineProperty(table, name, {
-      value: (Object.hasOwn(table, name) ? Number(table[name]) : 0) + 1,
-      enumerable: true, configurable: true, writable: true,
-    });
-  };
-  if (mergePeerListening(sharedListening, roomPeers(roomListeningState), true)) renderListeningStats();
-  const artist = listeningRoom?.isGuest() ? roomStatusTrack?.track.artist : active?.roomUrl && labelFor(active);
-  if (artist) {
-    count(roomArtistListening, artist);
-    renderListeningStats();
+  const guest = listeningRoom?.isGuest();
+  if (!roomListeningState?.playing
+    || (guest ? !listeningRoom.transport()?.playing || byId('room-audio').paused : media.paused)) return;
+  const changed = mergePeerListening(sharedListening, roomPeers(roomListeningState), true);
+  const track = guest ? roomStatusTrack?.track : active;
+  const artist = guest ? track?.artist : track?.roomUrl && labelFor(track);
+  if (artist) Object.defineProperty(roomArtistListening, artist, {
+    value: (Object.hasOwn(roomArtistListening, artist) ? Number(roomArtistListening[artist]) : 0) + 1,
+    enumerable: true, configurable: true, writable: true,
+  });
+  // The host's remote tracks are already recorded by the normal playback statistics.
+  const recordTrackTime = track?.title && (guest || !track.roomUrl);
+  if (recordTrackTime) {
+    addRoomTrackTime(roomTrackListening, track.title, guest ? track.artist || '' : labelFor(track), 1);
   }
+  if (changed || artist || recordTrackTime) renderListeningStats();
 }, 1000);
 function saveRoomStats() {
   localStorage.setItem('room-listening-by-profile', JSON.stringify(Object.fromEntries(sharedListening)));
   localStorage.setItem('room-listening-by-artist', JSON.stringify(roomArtistListening));
+  localStorage.setItem('room-listening-by-track', JSON.stringify(Object.fromEntries(roomTrackListening)));
 }
 setInterval(saveRoomStats, 10000);
 window.addEventListener('pagehide', saveRoomStats);
@@ -3698,6 +3732,7 @@ function renderTrackHistory() {
   const rows = entries.slice(0, 50).reverse().map(entry => {
     const track = historyTrack(entry);
     const row = node('li', 'queue-row track-history-row');
+    row.dataset.queueTrack = queueTrackKey(entry.title, entry.artist);
     const cover = track ? clipArtwork(track, track.title) : artwork(null, entry.title);
     const play = event => {
       if (track && !listeningRoom?.isGuest() && isTrackPlayClick(event)) startQueue(track, [track]);
@@ -3719,7 +3754,12 @@ function renderTrackHistory() {
 }
 for (const element of [audio, video]) {
   element.addEventListener('playing', () => {
-    if (element !== media || !active || !historyPending) return;
+    if (element !== media || !active) return;
+    if (listeningRoom?.isHost() && roomNavigation) {
+      roomNavigation.played = active;
+      forgetRoomPrevious(active);
+    }
+    if (!historyPending) return;
     historyPending = false;
     restoredPlayback = false;
     recordTrackHistory(active, active.roomUrl ? null : active.path, labelFor(active));
@@ -3729,7 +3769,9 @@ byId('room-audio').addEventListener('playing', () => {
   if (!listeningRoom?.isGuest() || !roomStatusTrack || roomStatusTrack.recorded) return;
   roomStatusTrack.recorded = true;
   const track = roomStatusTrack.track;
-  recordTrackHistory(track, localRoomTrack(track)?.path || null, track.artist);
+  const local = localRoomTrack(track);
+  if (local) forgetRoomPrevious(local);
+  recordTrackHistory(track, local?.path || null, track.artist);
 });
 for (const element of [audio, video, byId('room-audio')]) {
   const current = () => element === (listeningRoom?.isGuest() ? byId('room-audio') : media);
@@ -3758,7 +3800,7 @@ window.quitFromTray = async () => {
   }
 };
 
-function playEntry(entry, { resume = true, position = 0 } = {}) {
+function playEntry(entry, { resume = true, position = 0, previousInRoom = false } = {}) {
   if (!entry || !native) return;
   const { track } = entry;
   if (listeningRoom?.isGuest()) return;
@@ -3773,6 +3815,13 @@ function playEntry(entry, { resume = true, position = 0 } = {}) {
   compatibilityPlayback = undefined;
   frameRequest = undefined;
   if (queue.current !== entry) queue.select(entry.id);
+  if (roomNavigation && listeningRoom?.isHost() && roomNavigation.played !== track) {
+    if (roomNavigation.played && !previousInRoom) {
+      roomNavigation.previous.push(roomNavigation.played);
+      if (roomNavigation.previous.length > 50) roomNavigation.previous.shift();
+    }
+    roomNavigation.played = null;
+  }
   listening.sample(media);
   listening.flush();
   const album = albumsByTrack.get(track.path);
@@ -3855,9 +3904,9 @@ function playEntry(entry, { resume = true, position = 0 } = {}) {
   updateTransport();
   updateTrackPage();
   renderQueue();
-  if (album && order === 'recent') {
-    renderLibrary();
-    if (view === 'albums' && !selected && !search.value) renderMain();
+  if (album) {
+    if (libraryMode !== 'playlists' && libraryReleaseOrder() === 'recent') renderLibrary();
+    if (order === 'recent' && view === 'albums' && !selected && !search.value) renderMain();
   }
 }
 
@@ -3966,7 +4015,10 @@ function move(step) {
 }
 
 function nextTrack(manual = false) {
-  if (listeningRoom?.isGuest()) return;
+  if (listeningRoom?.isGuest()) {
+    if (manual) void listeningRoom.stepShared(1);
+    return;
+  }
   const hasUpcoming = queue.position + 1 < queue.entries.length;
   const random = manual || (randomAfterQueue.checked && queue.repeat === 'off');
   if (!hasUpcoming && random && allTracks.length) {
@@ -3977,6 +4029,29 @@ function nextTrack(manual = false) {
     queue.add(pool[Math.floor(Math.random() * pool.length)]);
   }
   move(1);
+}
+
+function roomNextEntry() {
+  const available = entry => entry !== queue.current && entry.track.roomTransfer?.state !== 'error';
+  return queue.upcoming.find(available) || (queue.repeat === 'all' ? queue.entries.find(available) : undefined);
+}
+
+function localPreviousTrack(current) {
+  const title = normalize(current?.title || '');
+  const artist = normalize(current?.path ? labelFor(current) : current?.artist || '');
+  return roomNavigation?.local.find(track => track !== current
+    && (normalize(track.title) !== title || normalize(labelFor(track)) !== artist));
+}
+
+function forgetRoomPrevious(track) {
+  const index = roomNavigation?.local.indexOf(track) ?? -1;
+  if (index >= 0) roomNavigation.local.splice(index, 1);
+}
+
+function playRoomPrevious(track) {
+  if (!track) return;
+  forgetRoomPrevious(track);
+  playEntry(queue.beforeCurrent(track), { previousInRoom: true });
 }
 
 function seekTo(seconds) {
@@ -3992,7 +4067,13 @@ function seekBy(seconds) {
 }
 
 function previousTrack() {
-  if (listeningRoom?.isGuest()) return;
+  if (listeningRoom?.isGuest()) return void listeningRoom.stepShared(-1);
+  if (listeningRoom?.isHost()) {
+    const track = roomNavigation?.previous.pop() || localPreviousTrack(active);
+    if (track) playRoomPrevious(track);
+    else if (media.currentTime > 0) seekTo(0);
+    return;
+  }
   if (media.currentTime > 3 && !media.ended && queue.upcoming.length) return seekTo(0);
   if (queue.position === 0 && queue.repeat !== 'all') {
     const inQueue = new Set(queue.entries.map(entry => folderKey(entry.track.path)));
@@ -4034,15 +4115,15 @@ function currentBroadcastCaption() {
 }
 function renderQueue() {
   const content = byId('queue-content');
+  const pane = content.closest('.now-panel');
+  const atHome = Math.abs(pane.scrollTop - queueHome) < 3;
   const update = () => {
     paintQueue(content);
     activeQueuePreview?.restore();
+    if (queueOpen) positionQueue(atHome && !historyOpen && queueScrollTarget == null);
   };
-  const pane = content.closest('.now-panel');
-  const atHome = Math.abs(pane.scrollTop - queueHome) < 3;
   if (queueOpen) animateQueueChange(content, update);
   else update();
-  if (queueOpen) positionQueue(atHome && !historyOpen && queueScrollTarget == null);
 }
 
 function positionQueue(reset = false) {
@@ -4090,7 +4171,10 @@ function paintQueue(content) {
   if (active) {
     const current = node('div', 'queue-current');
     const description = node('div', 'list-text');
-    description.append(node('small', 'queue-current-broadcast', currentBroadcastCaption()), node('strong', 'copy-name', active.title), node('small', 'copy-name', labelFor(active)));
+    const artist = labelFor(active);
+    current.dataset.queueTrack = queueTrackKey(active.title, artist);
+    current.dataset.queueCurrentEntry = String(queue.current?.id ?? '');
+    description.append(node('small', 'queue-current-broadcast', currentBroadcastCaption()), node('strong', 'copy-name', active.title), node('small', 'copy-name', artist));
     current.append(clipArtwork(active, active.album || active.title), description);
     const track = active;
     current.addEventListener('contextmenu', event => {
@@ -4139,6 +4223,8 @@ function paintQueue(content) {
     });
     const cover = clipArtwork(entry.track, entry.track.album);
     row.dataset.queueEntry = String(entry.id);
+    const artist = labelFor(entry.track);
+    row.dataset.queueTrack = queueTrackKey(entry.track.title, artist);
     listeningRoom?.markDownload(cover, entry.track.roomUrl, entry.track.proposal, Boolean(entry.track.roomFile));
     const playQueued = event => {
       if (isTrackPlayClick(event)) playEntry(entry);
@@ -4163,7 +4249,7 @@ function paintQueue(content) {
     row.addEventListener('dblclick', event => {
       if (!event.target.closest('button, .art')) playQueued(event);
     });
-    play.append(node('strong', '', entry.track.title), node('small', '', labelFor(entry.track)));
+    play.append(node('strong', '', entry.track.title), node('small', '', artist));
     cover.addEventListener('dblclick', event => {
       if (event.ctrlKey || event.shiftKey) return;
       const image = cover.querySelector('img');
@@ -4200,14 +4286,18 @@ function renderPlaybackModes() {
 function updateTransport() {
   refreshCollectionPlay();
   updateDiscordPresence?.();
+  discordVoice?.update();
   const shared = listeningRoom?.transport();
   const guestValue = String(Boolean(shared));
   if (localStorage.getItem('popup-room-guest') !== guestValue) localStorage.setItem('popup-room-guest', guestValue);
   if (shared) {
-    const { position, duration, playing, peaks, canSeek } = shared;
+    const { position, duration, playing, peaks, canSeek, canPrevious, canNext } = shared;
     const value = String(playing);
     if (localStorage.getItem('popup-playing') !== value) localStorage.setItem('popup-playing', value);
-    for (const id of ['previous', 'next', 'full-previous', 'full-next']) byId(id).disabled = true;
+    for (const id of ['previous', 'full-previous', 'room-full-previous']) byId(id).disabled = !canPrevious;
+    for (const id of ['next', 'full-next', 'room-full-next']) byId(id).disabled = !canNext;
+    const navigation = JSON.stringify({ previous: canPrevious, next: canNext });
+    if (localStorage.getItem('popup-room-navigation') !== navigation) localStorage.setItem('popup-room-navigation', navigation);
     for (const id of ['play', 'full-play', 'track-play']) byId(id).disabled = !listeningRoom.canControl();
     for (const play of [byId('play'), byId('full-play'), byId('track-play')]) {
       const name = playing ? 'pause' : 'play';
@@ -4247,8 +4337,9 @@ function updateTransport() {
     }
     play.disabled = !active && !queue.target(1);
   }
-  const hasPrevious = Boolean(queue.target(-1) || (duration > 0 && media.currentTime > 0)
-    || (active && trackHistory.some(entry => entry.path && entry.path !== active.path && libraryTrackIndex.has(entry.path))));
+  const hasPrevious = Boolean((duration > 0 && media.currentTime > 0) || (listeningRoom?.isHost()
+    ? roomNavigation?.previous.length || localPreviousTrack(active)
+    : queue.target(-1) || (active && trackHistory.some(entry => entry.path && entry.path !== active.path && libraryTrackIndex.has(entry.path)))));
   byId('previous').disabled = byId('full-previous').disabled = !hasPrevious;
   byId('next').disabled = byId('full-next').disabled = !queue.target(1) && !allTracks.length;
   for (const timeline of timelines) {
@@ -4274,13 +4365,18 @@ function setAlbumOrder(value) {
 }
 
 function syncLibraryOrder() {
-  const value = libraryMode === 'playlists' ? playlistOrder : order;
+  const value = libraryMode === 'playlists' ? playlistOrder : libraryReleaseOrder();
   byId('album-order-caption').textContent = albumOrders.find(([key]) => key === value)?.[1] || '';
   for (const choice of byId('library-order').querySelectorAll('input')) choice.checked = choice.value === value;
 }
 
-function libraryLayoutKey(setting) {
-  return libraryMode === 'playlists' ? 'playlist-library-' + setting : 'library-' + setting;
+function libraryLayoutKey(setting, mode = libraryMode) {
+  if (mode === 'playlists') return 'playlist-library-' + setting;
+  return 'library-' + (mode === 'albums' ? '' : mode + '-') + setting;
+}
+
+function libraryReleaseOrder(mode = libraryMode) {
+  return mode === 'albums' ? order : localStorage.getItem(libraryLayoutKey('order', mode)) || 'title';
 }
 
 function applyLibraryLayout() {
@@ -4305,10 +4401,28 @@ function syncLibraryLayout() {
 }
 
 function setupLibraryLayout() {
-  for (const input of [showLibraryPins, showBrowsePins]) input.addEventListener('change', () => {
-    showLibraryPins.checked = showBrowsePins.checked = input.checked;
-    localStorage.setItem(showLibraryPins.id, String(input.checked));
+  const size = byId('library-size');
+  const menu = byId('library-layout-menu');
+  const choices = [...menu.querySelectorAll('input[name="library-view"]')];
+  const inherited = {
+    order,
+    view: localStorage.getItem('library-view') ?? choices.find(input => input.defaultChecked).value,
+    size: localStorage.getItem('library-size') ?? size.defaultValue,
+  };
+  for (const mode of ['eps', 'singles']) {
+    for (const [setting, value] of Object.entries(inherited)) {
+      const key = libraryLayoutKey(setting, mode);
+      if (localStorage.getItem(key) === null) localStorage.setItem(key, value);
+    }
+  }
+  byId('library-show-pins').addEventListener('click', () => {
+    const key = libraryLayoutKey('pins-first');
+    localStorage.setItem(key, String(!pinOrderEnabled(key)));
     renderLibrary();
+  });
+  byId('browse-show-pins').addEventListener('click', () => {
+    const key = browsePinKey();
+    localStorage.setItem(key, String(!pinOrderEnabled(key)));
     renderMain();
   });
   combineLibraryReleases.addEventListener('change', () => {
@@ -4316,14 +4430,13 @@ function setupLibraryLayout() {
     localStorage.setItem(input.id, String(input.checked));
     renderLibrary();
     renderMain();
+    if (byId('stats-dialog').open) renderStatsTable();
   });
   const list = byId('library-list');
-  const menu = byId('library-layout-menu');
   const toggle = byId('library-layout-toggle');
   bindQueueMenu(toggle, () => libraryMode === 'playlists' ? visibleLibraryTracks(playlists.flatMap(playlistTracks))
     : libraryReleases().flatMap(albumVisibleTracks));
   byId('album-order-caption').textContent = albumOrders.find(([key]) => key === order)?.[1] || '';
-  const choices = [...menu.querySelectorAll('input[name="library-view"]')];
   for (const [value, title] of albumOrders) {
     const label = node('label');
     const choice = node('input');
@@ -4332,19 +4445,19 @@ function setupLibraryLayout() {
     choice.value = value;
     choice.checked = order === value;
     choice.addEventListener('change', () => {
+      if (libraryMode === 'albums') return setAlbumOrder(value);
       if (libraryMode === 'playlists') {
         playlistOrder = value;
         localStorage.setItem('playlistOrder', value);
-        renderLibrary();
-        animateScale(list, 'Library');
-      } else setAlbumOrder(value);
+      } else localStorage.setItem(libraryLayoutKey('order'), value);
+      renderLibrary();
+      animateScale(list, 'Library');
     });
     const mark = node('span', 'library-order-check');
     mark.innerHTML = icon('check');
     label.append(choice, node('span', '', title), mark);
     byId('library-order').append(label);
   }
-  const size = byId('library-size');
   menu.addEventListener('change', event => {
     if (!choices.includes(event.target)) return;
     const first = [...list.querySelectorAll('.library-album')].find(item => item.offsetTop + item.offsetHeight > list.scrollTop);
@@ -4419,23 +4532,21 @@ function collectionListeningBanner(paths, tracks) {
   return caption;
 }
 
-function partitionRoomArtistStats() {
+function roomListeningForLocalArtists() {
   const artists = new Map();
   for (const group of groupTracks()) {
     artists.set(artistKey(group.title), group.id);
     for (const alias of group.aliases || []) if (!artists.has(artistKey(alias))) artists.set(artistKey(alias), group.id);
   }
   const known = new Map();
-  const unknown = [];
   for (const [name, seconds] of Object.entries(roomArtistListening)) {
     const artist = artists.get(artistKey(name));
     if (artist) known.set(artist, (known.get(artist) || 0) + seconds);
-    else unknown.push([name, seconds]);
   }
-  return { known, unknown };
+  return known;
 }
 
-function artistListeningSeconds(group, online = partitionRoomArtistStats().known) {
+function artistListeningSeconds(group, online = roomListeningForLocalArtists()) {
   const paths = group.tracks.map(track => track.path);
   return sumListeningStats(listening.totals, paths).seconds + (online.get(group.id) || 0);
 }
@@ -4444,125 +4555,146 @@ function artistListeningLabel(group) {
   return 'Время прослушивания · ' + statsDuration(artistListeningSeconds(group));
 }
 
+let statsPage = 'local';
 let statsView = 'tracks';
-let artistStatsLimit;
-let collectionStatsLimit;
+const statsSort = {
+  local: { key: 'seconds', ascending: false },
+  online: { key: 'seconds', ascending: false },
+};
+const statsPageSize = () => Math.max(8, Math.floor((Math.min(680, innerHeight * .83) - 190) / 38));
+const statsTables = ['stats', 'stats-rare', 'stats-unplayed', 'stats-artists', 'stats-collections',
+  'stats-peers', 'stats-room-artists', 'stats-room-tracks'];
+const statsLimits = Object.fromEntries(statsTables.map(id => [id, statsPageSize()]));
+
+function setStatsMore(id, remaining) {
+  const more = byId(id + '-more');
+  more.hidden = remaining <= 0;
+  if (!more.hidden) more.textContent = 'Ещё · ' + remaining.toLocaleString('ru-RU');
+}
+
+function statsRow(...cells) {
+  const row = node('tr');
+  row.append(...cells);
+  return row;
+}
+
 function renderArtistStats() {
-  const online = partitionRoomArtistStats().known;
+  const online = roomListeningForLocalArtists();
   const artists = groupTracks().map(group => ({ group, seconds: artistListeningSeconds(group, online) }))
-    .sort((a, b) => statsOrder === 'random' ? randomRank(a.group.id) - randomRank(b.group.id)
-      : b.seconds - a.seconds || collator.compare(a.group.title, b.group.title));
+    .sort((a, b) => b.seconds - a.seconds || collator.compare(a.group.title, b.group.title));
   const rows = byId('stats-artist-rows');
-  rows.replaceChildren(...artists.slice(0, artistStatsLimit).map(({ group, seconds }) => {
-    const row = node('tr');
+  const limit = statsLimits['stats-artists'];
+  rows.replaceChildren(...artists.slice(0, limit).map(({ group, seconds }) => {
     const name = node('td');
     name.append(button('text-link copy-name', group.title, () => {
       byId('stats-dialog').close();
       openArtist(group.id);
     }));
-    row.append(name, node('td', '', statsDuration(seconds)));
-    return row;
+    return statsRow(name, node('td', 'stats-time-cell', statsDuration(seconds)));
   }));
-  byId('stats-artists-empty').hidden = artists.length > 0;
-  const more = byId('stats-artists-more');
-  more.hidden = artists.length <= artistStatsLimit;
-  if (!more.hidden) more.textContent = 'Показать ещё · осталось ' + (artists.length - artistStatsLimit);
+  byId('stats-artists-empty').hidden = Boolean(artists.length);
+  byId('stats-artists-table').hidden = !artists.length;
+  setStatsMore('stats-artists', artists.length - limit);
 }
 
 function renderCollectionStats(view) {
   const isPlaylist = view === 'playlists';
-  const items = isPlaylist ? playlists : libraryReleases(view, false);
+  const items = isPlaylist ? playlists : libraryReleases(view);
   const rows = items.map(item => {
     const tracks = isPlaylist ? playlistTracks(item) : albumVisibleTracks(item);
     const storedPaths = isPlaylist ? item.paths : item.tracks.map(track => track.path);
     return {
       item,
       title: isPlaylist ? item.name : item.title,
+      artist: isPlaylist ? '' : item.artist || '',
       ...sumListeningStats(listening.totals, [...storedPaths, ...tracks.map(track => track.path)]),
     };
   }).sort(compareStats);
-  const fragment = document.createDocumentFragment();
-  for (const { item, title, plays, seconds } of rows.slice(0, collectionStatsLimit)) {
-    const row = node('tr');
+  const table = byId('stats-collections-table');
+  table.querySelector('.stats-artist-cell').hidden = isPlaylist;
+  const limit = statsLimits['stats-collections'];
+  byId('stats-collection-rows').replaceChildren(...rows.slice(0, limit).map(({ item, title, artist, plays, seconds }) => {
     const name = node('td');
     name.append(button('text-link copy-name', title, () => {
       byId('stats-dialog').close();
       if (isPlaylist) openPlaylist(item.id);
       else openAlbum(item.id);
     }));
-    if (!isPlaylist && item.artist) name.append(node('small', '', item.artist));
-    row.append(name, node('td', '', plays.toLocaleString('ru-RU')), node('td', '', statsDuration(seconds)));
-    fragment.append(row);
-  }
-  byId('stats-collection-rows').replaceChildren(fragment);
+    const artistCell = node('td', 'stats-artist-cell', artist || '—');
+    artistCell.hidden = isPlaylist;
+    return statsRow(name, artistCell, node('td', 'stats-plays-cell', plays.toLocaleString('ru-RU')),
+      node('td', 'stats-time-cell', statsDuration(seconds)));
+  }));
   byId('stats-collections-empty').hidden = rows.length > 0;
-  byId('stats-collections-table').hidden = rows.length === 0;
-  const more = byId('stats-collections-more');
-  more.hidden = rows.length <= collectionStatsLimit;
-  if (!more.hidden) more.textContent = 'Показать ещё · осталось ' + (rows.length - collectionStatsLimit);
+  table.hidden = rows.length === 0;
+  setStatsMore('stats-collections', rows.length - limit);
 }
 
-function showStatsView(view) {
-  statsView = view;
-  byId('stats-track-panel').hidden = view !== 'tracks';
-  byId('stats-artist-panel').hidden = view !== 'artists';
-  byId('stats-collection-panel').hidden = view === 'tracks' || view === 'artists';
-  collectionStatsLimit = statsPageSize();
-  for (const control of byId('stats-view-switch').children) {
-    control.setAttribute('aria-pressed', String(control.dataset.statsView === view));
+function renderOnlineStats() {
+  const friends = [...sharedListening.values()].filter(item => item.seconds > 0)
+    .sort((a, b) => b.seconds - a.seconds || collator.compare(a.name, b.name));
+  const artists = Object.entries(roomArtistListening).filter(([, seconds]) => seconds > 0)
+    .sort(([a, first], [b, second]) => second - first || collator.compare(a, b));
+  const totals = new Map(roomTrackListening);
+  for (const [path, { title, artist, seconds }] of listening.totals) {
+    if (path.startsWith('room:') && seconds > 0) addRoomTrackTime(totals, title, artist || '', seconds);
   }
-  renderStatsTable();
+  const tracks = [...totals.values()].sort(compareStats);
+  function render(id, items, row) {
+    const limit = statsLimits[id];
+    byId(id + '-rows').replaceChildren(...items.slice(0, limit).map(row));
+    byId(id + '-table').hidden = !items.length;
+    byId(id + '-empty').hidden = Boolean(items.length);
+    setStatsMore(id, items.length - limit);
+  }
+  render('stats-peers', friends, ({ name, seconds }) => statsRow(node('td', '', name), node('td', 'stats-time-cell', statsDuration(seconds))));
+  render('stats-room-artists', artists, ([artist, seconds]) => statsRow(node('td', '', artist), node('td', 'stats-time-cell', statsDuration(seconds))));
+  render('stats-room-tracks', tracks, ({ title, artist, seconds }) => statsRow(node('td', '', title),
+    node('td', 'stats-artist-cell', artist || '—'), node('td', 'stats-time-cell', statsDuration(seconds))));
 }
 
-let statsOrder = 'seconds';
-let statsAscending = false;
-byId('stats-random').onclick = () => {
-  statsOrder = statsOrder === 'random' ? 'seconds' : 'random';
-  statsAscending = false;
-  renderStatsTable();
-};
+const statsViewButtons = [...byId('stats-view-switch').children];
+const statsPageButtons = [...document.querySelectorAll('[data-stats-page]')];
 const statsSortButtons = [...document.querySelectorAll('[data-stats-sort]')];
-for (const button of statsSortButtons) {
-  button.dataset.label = button.textContent;
-  button.onclick = () => {
-    if (statsOrder === button.dataset.statsSort) statsAscending = !statsAscending;
-    else {
-      statsOrder = button.dataset.statsSort;
-      statsAscending = statsOrder === 'title';
-    }
-    renderStatsTable();
-    animatePage(button, 'Sorting');
-    animatePage(byId(statsView === 'tracks' ? 'stats-rows' : 'stats-collection-rows'), 'Sorting');
-    for (const section of ['rare', 'unplayed']) {
-      if (byId('stats-' + section).open) animatePage(byId('stats-' + section + '-rows'), 'Sorting');
-    }
-  };
-}
+for (const control of statsSortButtons) control.dataset.label = control.textContent;
 
 function compareStats(a, b) {
-  if (statsOrder === 'random') return randomRank(a.title) - randomRank(b.title);
+  const { key, ascending } = statsSort[statsPage];
   const title = collator.compare(a.title, b.title);
-  const rank = statsOrder === 'title' ? title : (a[statsOrder] || 0) - (b[statsOrder] || 0);
-  return (statsAscending ? rank : -rank) || title;
+  const rank = key === 'title' ? title : key === 'artist' ? collator.compare(a.artist || '', b.artist || '') : a[key] - b[key];
+  return (ascending ? rank : -rank) || title;
 }
 
 function renderStatsTable() {
-  byId('stats-random').setAttribute('aria-pressed', String(statsOrder === 'random'));
-  for (const button of statsSortButtons) {
-    const active = statsOrder === button.dataset.statsSort;
-    button.textContent = button.dataset.label + (active ? (statsAscending ? ' ↑' : ' ↓') : '');
-    if (active) button.parentElement.setAttribute('aria-sort', statsAscending ? 'ascending' : 'descending');
-    else button.parentElement.removeAttribute('aria-sort');
+  const online = statsPage === 'online';
+  byId('stats-local-page').hidden = online;
+  byId('stats-online-page').hidden = !online;
+  for (const control of statsPageButtons) control.setAttribute('aria-pressed', String(control.dataset.statsPage === statsPage));
+  const { key, ascending } = statsSort[statsPage];
+  for (const control of statsSortButtons) {
+    if (control.closest('#stats-' + statsPage + '-page') === null) continue;
+    const active = key === control.dataset.statsSort;
+    const text = control.dataset.label + (active ? (ascending ? ' ↑' : ' ↓') : '');
+    if (control.textContent !== text) control.textContent = text;
+    if (active) control.parentElement.setAttribute('aria-sort', ascending ? 'ascending' : 'descending');
+    else control.parentElement.removeAttribute('aria-sort');
   }
-  const totals = sumListeningStats(listening.totals);
-  const friends = byId('stats-room-friends');
-  const shared = [...sharedListening.values()].filter(item => item.seconds > 0).sort((a,b) => b.seconds - a.seconds);
-  friends.hidden = !shared.length;
-  byId('stats-room-friend-items').replaceChildren(...shared.map(({ name, seconds }) => node('li', '', name + ' · ' + statsDuration(seconds))));
-  const onlineArtists = partitionRoomArtistStats().unknown.sort((a,b) => b[1] - a[1]);
-  byId('stats-online-artists').hidden = !onlineArtists.length;
-  byId('stats-online-artist-items').replaceChildren(...onlineArtists.map(([artist, seconds]) => node('li', '', artist + ' · ' + statsDuration(seconds))));
-  byId('stats-summary').textContent = 'Всего прослушиваний: ' + totals.plays + ' · Время: ' + statsDuration(totals.seconds);
+  if (online) return renderOnlineStats();
+  const combined = combineLibraryReleases.checked;
+  if (combined && statsView === 'eps') statsView = 'albums';
+  for (const control of statsViewButtons) {
+    const view = control.dataset.statsView;
+    control.hidden = combined && view === 'eps';
+    if (view === 'albums') control.textContent = combined ? 'Альбомы и EP' : 'Альбомы';
+    control.setAttribute('aria-pressed', String(view === statsView));
+  }
+  byId('stats-track-panel').hidden = statsView !== 'tracks';
+  byId('stats-artist-panel').hidden = statsView !== 'artists';
+  byId('stats-collection-panel').hidden = statsView === 'tracks' || statsView === 'artists';
+  const localPaths = [...listening.totals.keys()].filter(path => !path.startsWith('room:'));
+  const totals = sumListeningStats(listening.totals, localPaths);
+  byId('stats-total-plays').textContent = totals.plays.toLocaleString('ru-RU');
+  byId('stats-total-time').textContent = statsDuration(totals.seconds);
   if (statsView === 'artists') {
     renderArtistStats();
     return;
@@ -4574,13 +4706,16 @@ function renderStatsTable() {
   const data = new Map(allTracks.map(track => [track.path.toLowerCase(), {
     title: track.title, artist: artistsFor(track).map(artist => artist.title).join(', ') || labelFor(track), seconds: 0, plays: 0,
   }]));
-  for (const [path, item] of listening.totals) {
+  for (const path of localPaths) {
+    const item = listening.totals.get(path);
     const track = data.get(path);
     data.set(path, track ? { ...item, title: track.title, artist: track.artist } : item);
   }
   const items = [...data.values()].sort(compareStats);
   const sections = { regular: [], rare: [], unplayed: [] };
   for (const item of items) sections[item.plays >= 3 ? 'regular' : item.plays > 0 ? 'rare' : 'unplayed'].push(item);
+  byId('stats-tracks-empty').hidden = Boolean(items.length);
+  byId('stats-track-table').hidden = !sections.regular.length;
   for (const [key, tracks] of Object.entries(sections)) {
     const prefix = key === 'regular' ? 'stats' : 'stats-' + key;
     const group = key === 'regular' ? null : byId(prefix);
@@ -4588,48 +4723,58 @@ function renderStatsTable() {
       group.hidden = !tracks.length;
       byId(prefix + '-summary').textContent = (key === 'rare' ? 'Мало прослушиваний (1–2)' : 'Без прослушиваний') + ' · ' + tracks.length;
     }
-    const shown = group && !group.open ? 0 : Math.min(tracks.length, statsLimits[key]);
-    const rows = document.createDocumentFragment();
-    for (const item of tracks.slice(0, shown)) {
-      const row = node('tr');
-      const title = node('td', '', item.title);
-      if (item.artist) title.append(node('small', '', item.artist));
-      row.append(title, node('td', '', String(item.plays)), node('td', '', statsDuration(item.seconds)));
-      rows.append(row);
-    }
-    byId(prefix + '-rows').replaceChildren(rows);
-    const more = byId(prefix + '-more');
-    more.hidden = !shown || shown >= tracks.length;
-    if (!more.hidden) more.textContent = 'Показать ещё · осталось ' + (tracks.length - shown);
+    const shown = group && !group.open ? 0 : Math.min(tracks.length, statsLimits[prefix]);
+    byId(prefix + '-rows').replaceChildren(...tracks.slice(0, shown).map(({ title, artist, plays, seconds }) =>
+      statsRow(node('td', '', title), node('td', 'stats-artist-cell', artist || '—'),
+        node('td', 'stats-plays-cell', plays.toLocaleString('ru-RU')), node('td', 'stats-time-cell', statsDuration(seconds)))));
+    setStatsMore(prefix, shown ? tracks.length - shown : 0);
   }
 }
-const statsPageSize = () => Math.max(8, Math.floor((innerHeight * .82 - 190) / 42));
-const statsLimits = {};
-for (const key of ['regular', 'rare', 'unplayed']) {
-  const prefix = key === 'regular' ? 'stats' : 'stats-' + key;
-  statsLimits[key] = statsPageSize();
-  byId(prefix + '-more').onclick = () => {
-    statsLimits[key] += statsPageSize();
+for (const id of statsTables) {
+  byId(id + '-more').onclick = () => {
+    statsLimits[id] += statsPageSize();
     renderStatsTable();
   };
-  if (key !== 'regular') byId(prefix).addEventListener('toggle', renderStatsTable);
 }
-for (const control of byId('stats-view-switch').children) {
-  control.addEventListener('click', () => showStatsView(control.dataset.statsView));
+for (const id of ['stats-rare', 'stats-unplayed']) byId(id).addEventListener('toggle', renderStatsTable);
+for (const control of statsSortButtons) {
+  control.onclick = () => {
+    const sort = statsSort[statsPage];
+    const key = control.dataset.statsSort;
+    sort.ascending = sort.key === key ? !sort.ascending : key === 'title' || key === 'artist';
+    sort.key = key;
+    renderStatsTable();
+    animatePage(control, 'Sorting');
+    for (const table of byId('stats-' + statsPage + '-page').querySelectorAll('table')) {
+      if (table.offsetHeight) animatePage(table.tBodies[0], 'Sorting');
+    }
+  };
 }
-byId('stats-collections-more').onclick = () => {
-  collectionStatsLimit += statsPageSize();
-  renderCollectionStats(statsView);
-};
-byId('stats-artists-more').onclick = () => {
-  artistStatsLimit += statsPageSize();
-  renderArtistStats();
-};
+for (const control of statsViewButtons) {
+  control.onclick = () => {
+    if (statsView === control.dataset.statsView) return;
+    statsView = control.dataset.statsView;
+    if (statsView === 'playlists' && statsSort.local.key === 'artist') {
+      Object.assign(statsSort.local, { key: 'title', ascending: true });
+    }
+    statsLimits['stats-collections'] = statsPageSize();
+    renderStatsTable();
+  };
+}
+for (const control of statsPageButtons) {
+  control.onclick = () => {
+    if (statsPage === control.dataset.statsPage) return;
+    statsPage = control.dataset.statsPage;
+    byId('stats-page-scroll').scrollTop = 0;
+    renderStatsTable();
+    animatePage(byId('stats-' + statsPage + '-page'), 'Menus');
+  };
+}
 byId('open-stats').addEventListener('click', () => {
   byId('stats-rare').open = byId('stats-unplayed').open = false;
-  for (const key of Object.keys(statsLimits)) statsLimits[key] = statsPageSize();
-  artistStatsLimit = statsPageSize();
-  showStatsView(statsView);
+  for (const id of statsTables) statsLimits[id] = statsPageSize();
+  byId('stats-page-scroll').scrollTop = 0;
+  renderStatsTable();
   byId('stats-dialog').showModal();
 });
 
@@ -4755,6 +4900,8 @@ byId('previous').addEventListener('click', previousTrack);
 byId('next').addEventListener('click', () => nextTrack(true));
 byId('full-previous').addEventListener('click', previousTrack);
 byId('full-next').addEventListener('click', () => nextTrack(true));
+byId('room-full-previous').addEventListener('click', previousTrack);
+byId('room-full-next').addEventListener('click', () => nextTrack(true));
 function toggleShuffle() {
   queue.toggleShuffle();
   localStorage.setItem('shuffle', queue.shuffle);
@@ -5046,7 +5193,7 @@ function flowFullscreenLibrary(restorePosition = false) {
   const previous = layout.flow;
   const currentView = list.dataset.view;
   const size = Number(byId('library-size').value);
-  const sameMode = (layout.mode === 'playlists') === (libraryMode === 'playlists');
+  const sameMode = layout.mode === libraryMode;
   const baseWidth = sameMode && layout.view === currentView && layout.width
     ? layout.width + size - layout.size
     : ['list', 'compact'].includes(currentView) || libraryMode === 'playlists' ? Math.max(180, size + 92) : size + 26;
@@ -5703,8 +5850,8 @@ window.addEventListener('popup-toggle', () => {
 setupShortcuts([
   { id: 'status-popup', title: 'Показать статус-бар', selector: '#status-popup-setting', run: () => window.showStatusPopup() },
   { id: 'play', title: 'Воспроизведение / пауза', selector: '#play, #full-play, #track-play', default: 'Space', run: playPauseShortcut },
-  { id: 'previous', title: 'Предыдущий трек', selector: '#previous, #full-previous', default: 'Mouse 5', run: previousTrack },
-  { id: 'next', title: 'Следующий трек', selector: '#next, #full-next', default: 'Mouse 4', run: () => nextTrack(true) },
+  { id: 'previous', title: 'Предыдущий трек', selector: '#previous, #full-previous, #room-full-previous', default: 'Mouse 5', run: previousTrack },
+  { id: 'next', title: 'Следующий трек', selector: '#next, #full-next, #room-full-next', default: 'Mouse 4', run: () => nextTrack(true) },
   { id: 'shuffle', title: 'Перемешивание', selector: '#shuffle', default: 'KeyS', run: toggleShuffle },
   { id: 'repeat', title: 'Режим повтора', selector: '#repeat', default: 'KeyR', run: clickControl('repeat') },
   { id: 'backward', title: 'На 5 секунд назад', default: 'ArrowLeft', repeat: true, run: () => seekBy(-5) },
@@ -5852,7 +5999,15 @@ listeningRoom = setupListeningRoom({
   pauseLocal: pausePlayback,
   getVolume: () => muted ? 0 : Number(volume.value),
   onQueueChange: renderQueue,
-  onTransportChange: updateTransport,
+  onTransportChange() {
+    discordVoice?.render();
+    updateTransport();
+  },
+  discordBroadcast: () => Boolean(discordVoice?.connected()),
+  localPreviousTrack,
+  async playGuestHistory(track, previous) {
+    if (await suggestRoomTrack(track, undefined, previous)) forgetRoomPrevious(track);
+  },
   getNickname: () => profileName.value.trim(),
   getProfileKey: () => profileKey,
   downloadTrack: downloadRoomTrack,
@@ -5870,6 +6025,8 @@ listeningRoom = setupListeningRoom({
   },
   queueNotice: showRoomNotice,
   applyQueueEdit(edit) {
+    if (edit.kind === 'next') return playEntry(roomNextEntry());
+    if (edit.kind === 'previous') return playRoomPrevious(roomNavigation?.previous.pop());
     if (edit.kind === 'seek') {
       if (String(queue.current?.id) === edit.track) seekTo(edit.position);
       return;
@@ -5896,6 +6053,10 @@ listeningRoom = setupListeningRoom({
     search.dispatchEvent(new Event('input', { bubbles: true }));
   },
   onRoomStatus(status) {
+    if (status && !roomListeningState) {
+      const local = trackHistory.filter(entry => entry.path).map(historyTrack).filter(Boolean);
+      roomNavigation = { previous: [], local, played: status.host && !media.paused && !media.ended ? active : null };
+    } else if (!status) roomNavigation = undefined;
     roomListeningState = status;
     if (mergePeerListening(sharedListening, roomPeers(status))) {
       saveRoomStats();
@@ -5916,6 +6077,7 @@ listeningRoom = setupListeningRoom({
       setTrackAccent(playingArtwork || null);
     }
     updateDiscordPresence?.();
+    discordVoice?.render();
   },
   previewCover: previewCoverUrl,
   onRoomTrack(track, cover, announce = true) {
@@ -5931,23 +6093,37 @@ listeningRoom = setupListeningRoom({
   },
   onProposals(proposals) {
     let changed = false;
+    let historyTrack;
     for (const { proposal, roomUrl, roomCover } of proposals) {
-      const prior = roomQueueTracks.get(proposal.id);
-      if (prior) {
-        changed ||= prior.roomTransfer?.state !== proposal.transfer?.state || prior.roomCover !== roomCover;
-        prior.roomTransfer = proposal.transfer;
-        prior.roomCover = roomCover;
-        prior.roomFile = proposal.localMedia;
-        continue;
+      let track = roomQueueTracks.get(proposal.id);
+      if (track) {
+        changed ||= track.roomTransfer?.state !== proposal.transfer?.state || track.roomCover !== roomCover;
+        track.roomTransfer = proposal.transfer;
+        track.roomCover = roomCover;
+        track.roomFile = proposal.localMedia;
+      } else {
+        const anchor = proposal.previous ? queue.position + 1
+          : queue.entries.findIndex((entry, index) => index > queue.position && String(entry.id) === proposal.before);
+        track = { title: proposal.title, artist: proposal.artist, primaryArtist: proposal.artist, album: 'Комната', path: 'room:' + proposal.id,
+          proposal: proposal.id, roomUrl, roomCover, sender: proposal.sender, extension: proposal.extension, video: proposal.video,
+          duration: proposal.duration, roomTransfer: proposal.transfer, roomFile: proposal.localMedia };
+        roomQueueTracks.set(proposal.id, track);
+        queue.insert([track], anchor < 0 ? undefined : anchor);
+        changed = true;
       }
-      const position = queue.entries.findIndex((entry, index) => index > queue.position && String(entry.id) === proposal.before);
-      const track = { title: proposal.title, artist: proposal.artist, primaryArtist: proposal.artist, album: 'Комната', path: 'room:' + proposal.id,
-        proposal: proposal.id, roomUrl, roomCover, sender: proposal.sender, extension: proposal.extension, video: proposal.video,
-        duration: proposal.duration, roomTransfer: proposal.transfer, roomFile: proposal.localMedia };
-      roomQueueTracks.set(proposal.id, track);
-      queue.insert([track], position < 0 ? undefined : position);
-      changed = true;
+      if (proposal.previous && !track.roomHistoryHandled && !proposal.transfer) {
+        track.roomHistoryHandled = true;
+        const current = active && queue.current ? String(queue.current.id) : null;
+        if (!historyTrack && !roomNavigation?.previous.length && current === proposal.previous.current) {
+          const entry = queue.upcoming.find(entry => entry.track === track);
+          if (entry) {
+            queue.remove(entry.id);
+            historyTrack = track;
+          }
+        }
+      }
     }
+    if (historyTrack) return playRoomPrevious(historyTrack);
     if (queuedRoomPlayback !== undefined) {
       const entry = queue.upcoming.find(item => item.id === queuedRoomPlayback);
       if (!entry || entry.track.roomTransfer?.state === 'error') queuedRoomPlayback = undefined;
@@ -5978,14 +6154,53 @@ listeningRoom = setupListeningRoom({
       proposal: track.proposal,
     })),
     current: active && queue.current ? String(queue.current.id) : null,
+    canPrevious: Boolean(roomNavigation?.previous.length),
+    canNext: Boolean(roomNextEntry()),
     playing: Boolean(active && !media.paused && !media.ended),
-    discordPlayable: !pendingPlayback && !media.seeking && media.readyState >= 3,
     position: Number.isFinite(media.currentTime) ? media.currentTime : 0,
     seekRevision: roomSeekRevision,
     peaks: waveformPeaks.length > 512 ? Array.from({ length: 512 }, (_, i) => waveformPeaks[Math.floor(i * waveformPeaks.length / 512)]) : waveformPeaks,
   }),
 });
 const roomMedia = byId('room-audio');
+discordVoice = setupDiscordVoice(native, {
+  isGuest: listeningRoom.isGuest,
+  roomInvite: listeningRoom.discordInvite,
+  notify,
+  inviteTrack() {
+    if (!active) return null;
+    return {
+      title: active.title,
+      artist: labelFor(active),
+      position: Number.isFinite(media.currentTime) ? Math.max(0, media.currentTime) : 0,
+      duration: Number.isFinite(media.duration) ? media.duration : Number(active.duration) || 0,
+      paused: media.paused || media.ended,
+      cover: playingArtwork,
+    };
+  },
+  playback() {
+    const source = active?.clip || active;
+    if (!source || !queue.current) return null;
+    const path = compatibilityPlayback?.path || source.roomFile || source.path;
+    if (!path || (source.roomUrl && !source.roomFile && !compatibilityPlayback?.path)) return null;
+    return {
+      current: String(queue.current.id),
+      path,
+      position: Number.isFinite(media.currentTime) ? Math.max(0, media.currentTime) : 0,
+      duration: Number.isFinite(media.duration) ? media.duration : Number(source.duration) || 0,
+      playing: !media.paused && !media.ended,
+      waiting: Boolean(pendingPlayback?.resume || !media.paused && (media.seeking || media.readyState < 3)),
+    };
+  },
+});
+if (native) {
+  const checkRoomLink = async () => {
+    const invite = await native.core.invoke('take_room_link').catch(() => null);
+    if (invite) listeningRoom.handleDiscordEvent({ type: 'join', invite });
+  };
+  void checkRoomLink();
+  setInterval(checkRoomLink, 1000);
+}
 updateDiscordPresence = setupDiscordPresence(native, () => {
   const guest = listeningRoom.isGuest();
   const track = guest ? roomStatusTrack?.track : active;
@@ -6003,9 +6218,10 @@ updateDiscordPresence = setupDiscordPresence(native, () => {
   };
 }, { roomInvite: listeningRoom.discordInvite, onRoomEvent: listeningRoom.handleDiscordEvent });
 for (const element of [audio, video, roomMedia]) {
-  for (const event of ['playing', 'pause', 'seeked', 'durationchange', 'waiting', 'ended', 'emptied']) {
+  for (const event of ['playing', 'pause', 'seeking', 'seeked', 'durationchange', 'waiting', 'canplay', 'ended', 'emptied']) {
     element.addEventListener(event, () => {
       if (element === (listeningRoom.isGuest() ? roomMedia : media)) updateDiscordPresence(event === 'seeked');
+      if (element === media) discordVoice.update(event === 'seeked');
     });
   }
 }

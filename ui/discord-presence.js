@@ -1,6 +1,6 @@
 const playerApplicationId = '1578518058916511756';
 
-function coverThumbnail(url) {
+export function coverThumbnail(url) {
   return new Promise(resolve => {
     const image = new Image();
     image.crossOrigin = 'anonymous';

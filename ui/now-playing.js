@@ -11,7 +11,11 @@ const play = document.getElementById('popup-play');
 function syncControls() {
   const playing = localStorage.getItem('popup-playing') === 'true';
   const guest = localStorage.getItem('popup-room-guest') === 'true';
-  for (const control of document.querySelectorAll('[data-direction]:not([data-direction="play"])')) control.disabled = guest;
+  let navigation;
+  try { navigation = JSON.parse(localStorage.getItem('popup-room-navigation')); } catch {}
+  for (const control of document.querySelectorAll('[data-direction]:not([data-direction="play"])')) {
+    control.disabled = guest && !navigation?.[control.dataset.direction];
+  }
   let room;
   try { room = JSON.parse(localStorage.getItem('popup-room-status')); } catch {}
   document.getElementById('popup-caption').textContent = senderName ? 'Транслирует ' + senderName : room ? 'Комната · ' + (room.hostName || 'Ведущий') : 'Сейчас играет';
@@ -27,7 +31,7 @@ function syncControls() {
   }
 }
 window.addEventListener('storage', event => {
-  if (['popup-playing', 'popup-room-guest', 'popup-room-status', 'volume'].includes(event.key)) syncControls();
+  if (['popup-playing', 'popup-room-guest', 'popup-room-status', 'popup-room-navigation', 'volume'].includes(event.key)) syncControls();
 });
 volume.addEventListener('input', () => { percent.textContent = volume.value + '%'; });
 function sendVolume() {

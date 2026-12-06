@@ -2,33 +2,80 @@ import { motionEnabled } from './motion.js';
 
 export const queueRowSelector = '[data-queue-entry], [data-room-queue-id]';
 export const queueRowId = row => row.dataset.queueEntry ?? row.dataset.roomQueueId;
+export const queueTrackKey = (title, artist) => JSON.stringify([title, artist || '']);
+const animatedRows = queueRowSelector + ', [data-room-pending-entry], .queue-current, .track-history-row, .queue-insert-preview, .queue-preview-row';
+const animationId = row => queueRowId(row) ?? row.dataset.roomPendingEntry;
 const animations = new WeakMap();
-const dragMotion = () => motionEnabled('Drag') && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+const allowedMotion = category => motionEnabled(category) && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+const dragMotion = () => allowedMotion('Drag');
 
 export function animateQueueChange(content, change) {
-  if (!dragMotion() || content.hidden || !content.childElementCount) return change();
+  const drag = dragMotion();
+  const playback = allowedMotion('Panels');
+  if ((!drag && !playback) || content.hidden || !content.childElementCount) return change();
   const pane = content.closest('.now-panel');
-  const { top, bottom } = pane.getBoundingClientRect();
-  function visibleRows() {
-    return [...content.querySelectorAll(queueRowSelector)].flatMap(row => {
+  function visibleRows(captureMotion = false) {
+    const { top, bottom } = pane.getBoundingClientRect();
+    const preview = content.querySelector('.queue-insert-preview')?.getBoundingClientRect();
+    return [...content.querySelectorAll(animatedRows)].flatMap(row => {
       const rect = row.getBoundingClientRect();
-      return rect.height && rect.bottom >= top - 48 && rect.top <= bottom + 48 ? [[row, rect.top]] : [];
+      if (!rect.height || rect.bottom < top - 48 || rect.top > bottom + 48) return [];
+      if (row.matches('.queue-preview-row') && (!preview?.height || rect.top >= preview.bottom || rect.bottom <= preview.top)) return [];
+      const animation = animations.get(row);
+      const opacity = captureMotion && animation && (animation.pending || animation.playState === 'running')
+        ? Number(row.ownerDocument.defaultView.getComputedStyle(row).opacity) : undefined;
+      return [{ row, top: rect.top, id: animationId(row), track: row.dataset.queueTrack, opacity }];
     });
   }
-  const previous = new Map(visibleRows().map(([row, position]) => [queueRowId(row), position]));
-  const known = new Set([...content.querySelectorAll(queueRowSelector)].map(queueRowId));
+  const oldCurrent = content.querySelector('.queue-current');
+  const prior = visibleRows(true);
+  const currentPosition = prior.find(item => item.row === oldCurrent);
+  const entries = new Map(prior.filter(item => item.id !== undefined).map(item => [item.id, item]));
+  const history = new Map(prior.filter(item => item.row.matches('.track-history-row')).map(item => [item.track, item]));
+  const previews = prior.filter(item => item.row.matches('.queue-preview-row'));
+  const known = new Set([...content.querySelectorAll(queueRowSelector + ', [data-room-pending-entry]')].map(animationId));
+  for (const { row } of prior) animations.get(row)?.cancel();
   change();
-  for (const [row, position] of visibleRows()) {
-    animations.get(row)?.cancel();
-    const before = previous.get(queueRowId(row));
-    const added = !known.has(queueRowId(row));
-    const distance = before === undefined ? 0 : before - position;
-    if (added || Math.abs(distance) >= 1) {
-      animations.set(row, row.animate([
-        { opacity: added ? .45 : 1, transform: 'translateY(' + (added ? -6 : distance) + 'px)' },
-        { opacity: 1, transform: 'none' },
-      ], { duration: 180, easing: 'cubic-bezier(.2,.7,.3,1)' }));
-    }
+  const current = content.querySelector('.queue-current');
+  const trackChanged = playback && (oldCurrent?.dataset.queueCurrentEntry !== current?.dataset.queueCurrentEntry
+    || oldCurrent?.dataset.queueTrack !== current?.dataset.queueTrack);
+  for (const { row, top, id, track } of visibleRows()) {
+    let before;
+    let appear = false;
+    if (row === current) {
+      if (trackChanged) {
+        before = entries.get(row.dataset.queueCurrentEntry) ?? history.get(track);
+        appear = true;
+      } else {
+        before = currentPosition;
+        if (!playback || before?.opacity === undefined) continue;
+      }
+    } else if (row.matches('.track-history-row')) {
+      before = trackChanged && track === currentPosition?.track ? currentPosition : history.get(track);
+      if (!trackChanged && (!playback || before?.opacity === undefined)) continue;
+      appear = trackChanged && !before;
+    } else if (row.matches('.queue-insert-preview')) {
+      if (!drag) continue;
+      before = prior.find(item => item.row === row);
+    } else if (id !== undefined) {
+      before = entries.get(id);
+      if (!drag && !trackChanged && (!playback || before?.opacity === undefined)) continue;
+      if (!before && trackChanged && id === oldCurrent?.dataset.queueCurrentEntry) before = currentPosition;
+      if (!before && !known.has(id)) {
+        const index = previews.findIndex(preview => preview.track === track);
+        if (index >= 0) [before] = previews.splice(index, 1);
+        appear = !before;
+      }
+    } else continue;
+    const distance = before ? before.top - top : appear ? 7 : 0;
+    if (!appear && Math.abs(distance) < 1 && before?.opacity === undefined) continue;
+    const opacity = Number(row.ownerDocument.defaultView.getComputedStyle(row).opacity);
+    const startOpacity = before?.opacity ?? (appear ? opacity * .45 : opacity);
+    if (Math.abs(distance) < 1 && Math.abs(startOpacity - opacity) < .02) continue;
+    animations.set(row, row.animate([
+      { opacity: startOpacity, transform: 'translateY(' + distance + 'px)' },
+      { opacity, transform: 'none' },
+    ], { duration: 195, easing: 'cubic-bezier(.2,.7,.3,1)' }));
   }
 }
 
@@ -165,11 +212,15 @@ export function queueInsertPreview(content, tracks, createRow) {
   let beforeId;
   let visible = false;
   let removal;
-  function restore() {
+  function restore(animate = false) {
     if (!visible) return;
     const before = [...content.querySelectorAll(queueRowSelector)].find(row => queueRowId(row) === beforeId);
     const anchor = before || content.querySelector(':scope > .more-button');
-    if (group.parentNode !== content || group.nextElementSibling !== anchor) content.insertBefore(group, anchor);
+    if (group.parentNode !== content || group.nextElementSibling !== anchor) {
+      const place = () => content.insertBefore(group, anchor);
+      if (animate && group.parentNode === content && dragMotion()) animateQueueChange(content, place);
+      else place();
+    }
   }
   return {
     group,
@@ -180,7 +231,7 @@ export function queueInsertPreview(content, tracks, createRow) {
       beforeId = before;
       clearTimeout(removal);
       visible = true;
-      restore();
+      restore(true);
       if (!group.hasAttribute('data-visible')) {
         // Establish the collapsed layout before revealing the rows.
         group.getBoundingClientRect();

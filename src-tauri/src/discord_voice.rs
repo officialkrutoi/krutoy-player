@@ -3,13 +3,14 @@ use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Write},
     os::windows::process::CommandExt,
+    path::Path,
     process::{Child, ChildStdin, Command, Stdio},
     ptr,
     sync::Mutex,
     thread,
     time::Duration,
 };
-use tauri::{Emitter, WebviewWindow};
+use tauri::{Emitter, Manager, WebviewWindow};
 use windows::{
     core::{w, PWSTR},
     Win32::{
@@ -238,38 +239,74 @@ pub async fn discord_voice_resolve_invite(window: WebviewWindow, code: String) -
         .map_err(|_| "Не удалось проверить приглашение Discord.")?
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct VoiceTarget {
-    id: String,
-    room_code: String,
-    room_key: String,
+struct VoiceChannel {
     server_id: String,
     channel_id: String,
 }
 
-fn is_room_token(value: &str) -> bool {
-    value.len() == 24
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+#[derive(Deserialize)]
+pub struct VoiceTarget {
+    id: String,
+    channel: Option<VoiceChannel>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct VoicePlayback {
+    current: String,
+    path: String,
+    position: f64,
+    duration: f64,
+    playing: bool,
+    waiting: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceInvitation {
+    invite: String,
+    members: u8,
+    capacity: u8,
+    host_name: String,
+    track: Option<InviteTrack>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct InviteTrack {
+    title: String,
+    artist: String,
+    position: f64,
+    duration: f64,
+    paused: bool,
+    thumbnail: Option<String>,
 }
 
 #[tauri::command]
 pub async fn discord_voice_start(window: WebviewWindow, target: VoiceTarget) -> Result<(), String> {
     main_window(&window)?;
-    if !is_snowflake(&target.server_id) || !is_snowflake(&target.channel_id) {
-        return Err("Укажи ссылку на голосовой канал в настройках Discord-бота.".into());
+    if target.channel.as_ref().is_some_and(|channel| {
+        !is_snowflake(&channel.server_id) || !is_snowflake(&channel.channel_id)
+    }) {
+        return Err("Проверь ссылку на голосовой канал в настройках Discord-бота.".into());
     }
-    if !is_room_token(&target.room_code)
-        || !is_room_token(&target.room_key)
-        || target.id.len() != 36
-    {
-        return Err("Трансляцию запускает ведущий открытой комнаты.".into());
+    if target.id.len() != 36 {
+        return Err("Проверь подключение Discord-бота.".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let relay = crate::room_relay::local_address().ok_or("Сначала создай онлайн-комнату.")?;
         let credential = credential()?.ok_or("Сначала сохрани токен бота в настройках Discord.")?;
+        let user_id = if target.channel.is_none() {
+            let user = (0..12).find_map(|_| {
+                let account = crate::discord_presence::desktop_user();
+                if account.is_none() {
+                    thread::sleep(Duration::from_millis(100));
+                }
+                account
+            });
+            Some(user.ok_or("Открой настольный Discord и зайди в голосовой канал.")?)
+        } else {
+            None
+        };
         let ffmpeg = crate::waveform::ffmpeg().ok_or("Для звука в Discord нужен FFmpeg из папки сборки.")?;
         let mut voice = VOICE.lock().map_err(|_| "Не удалось запустить бота Discord.")?;
         voice.take();
@@ -278,15 +315,19 @@ pub async fn discord_voice_start(window: WebviewWindow, target: VoiceTarget) -> 
         active.input = active.child.stdin.take();
         let output = active.child.stdout.take().ok_or("Бот Discord не запустился.")?;
         send(active.input.as_mut().ok_or("Бот Discord не запустился.")?, &json!({
-            "token": credential.token, "roomCode": target.room_code, "roomKey": target.room_key,
-            "serverId": target.server_id, "channelId": target.channel_id, "relay": relay, "ffmpeg": ffmpeg,
+            "token": credential.token, "channel": target.channel, "userId": user_id, "ffmpeg": ffmpeg,
         }))?;
         let id = active.id.clone();
         thread::spawn(move || {
             let mut failed = false;
             for line in BufReader::new(output).lines().map_while(Result::ok) {
                 let Ok(status) = serde_json::from_str::<Value>(&line) else { continue; };
-                let (Some(phase), Some(message)) = (status["phase"].as_str(), status["message"].as_str()) else { continue; };
+                let Some(message) = status["message"].as_str() else { continue; };
+                if let Some(request) = status["inviteRequest"].as_str() {
+                    let _ = window.emit("discord-voice-invite-result", (&id, request, message));
+                    continue;
+                }
+                let Some(phase) = status["phase"].as_str() else { continue; };
                 if phase == "error" { failed = true; }
                 let _ = window.emit("discord-voice-status", (&id, phase, message));
             }
@@ -295,6 +336,72 @@ pub async fn discord_voice_start(window: WebviewWindow, target: VoiceTarget) -> 
         *voice = Some(active);
         Ok(())
     }).await.map_err(|_| "Не удалось запустить бота Discord.")?
+}
+
+fn send_to_voice(id: &str, value: &Value) -> Result<(), String> {
+    let mut voice = VOICE.lock().map_err(|_| "Бот Discord недоступен.")?;
+    let input = voice.as_mut()
+        .filter(|active| active.id == id)
+        .and_then(|active| active.input.as_mut())
+        .ok_or("Бот Discord отключён.")?;
+    send(input, value)
+}
+
+#[tauri::command]
+pub async fn discord_voice_update(
+    window: WebviewWindow,
+    id: String,
+    source: Option<VoicePlayback>,
+) -> Result<(), String> {
+    main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(track) = &source {
+            let file = Path::new(&track.path);
+            if !file.is_absolute()
+                || !window.app_handle().asset_protocol_scope().is_allowed(file)
+                || track.position < 0.0
+                || track.duration < 0.0
+            {
+                send_to_voice(&id, &json!({ "playback": null }))?;
+                return Err("Боту недоступен файл текущего трека.".into());
+            }
+        }
+        send_to_voice(&id, &json!({ "playback": source }))
+    })
+    .await
+    .map_err(|_| "Не удалось обновить звук бота.".to_owned())?
+}
+
+#[tauri::command]
+pub async fn discord_voice_invite(
+    window: WebviewWindow,
+    id: String,
+    request: String,
+    mut invitation: VoiceInvitation,
+) -> Result<(), String> {
+    main_window(&window)?;
+    if !crate::discord_presence::is_invite(&invitation.invite)
+        || !(2..=10).contains(&invitation.capacity)
+        || !(1..invitation.capacity).contains(&invitation.members)
+        || request.len() != 36
+    {
+        return Err("Приглашение в комнату недоступно.".into());
+    }
+    if let Some(track) = invitation.track.as_mut() {
+        if track.thumbnail.as_ref().is_some_and(|image| image.len() > 180000) {
+            track.thumbnail = None;
+        }
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let inviter = crate::discord_presence::desktop_user().filter(|id| is_snowflake(id));
+        send_to_voice(&id, &json!({
+            "invitation": invitation,
+            "inviter": inviter,
+            "inviteRequest": request,
+        }))
+    })
+    .await
+    .map_err(|_| "Не удалось отправить приглашение в Discord.".to_owned())?
 }
 
 pub fn close() {

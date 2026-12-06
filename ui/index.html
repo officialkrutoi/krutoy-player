@@ -14,7 +14,7 @@
       <button class="icon-button" id="history-back" type="button" title="Назад" aria-label="Назад" data-icon="back" disabled></button>
       <button class="icon-button" id="history-forward" type="button" title="Вперёд" aria-label="Вперёд" data-icon="forward" disabled></button>
       <button class="wordmark" id="home" type="button" title="Мои альбомы"><span class="brand-icon" data-icon="audio"></span><span id="player-name">Крутой Player</span></button>
-      <button class="shortcut-key" id="check-updates" type="button" title="Проверить обновления" aria-label="Проверить обновления" aria-haspopup="dialog"><span data-icon="refresh"></span><span class="update-button-label">Проверить обновления</span></button>
+      <button class="shortcut-key" id="check-updates" type="button" title="Проверить обновления"><span data-icon="refresh"></span><span class="update-button-label" aria-live="polite">Проверить обновления</span></button>
     </div>
     <div class="search-box">
       <label class="search"><span data-icon="search"></span><input id="search" type="search" autocomplete="off" placeholder="Альбом, артист или трек" aria-label="Поиск в библиотеке"></label>
@@ -25,6 +25,9 @@
         <summary class="shortcut-key" id="room-presence-summary">Играет · 0/0</summary>
         <ul id="room-presence-list" aria-label="Воспроизведение у участников"></ul>
       </details>
+      <button id="discord-voice-toggle" class="shortcut-key" type="button" aria-pressed="false" aria-label="Транслировать в Discord">
+        <span data-icon="broadcast"></span><span id="discord-voice-label">Транслировать в Discord</span>
+      </button>
       <button id="room-open" class="shortcut-key" type="button">Слушать вместе</button>
       <button class="icon-button" id="open-stats" type="button" title="Статистика" aria-label="Статистика" data-icon="stats"></button>
       <button class="icon-button" id="open-settings" type="button" title="Настройки" aria-label="Настройки" data-icon="settings"></button>
@@ -36,13 +39,13 @@
         <div class="library-switch"><button id="library-albums" type="button" aria-pressed="true">Альбомы</button><button id="library-eps" type="button" aria-pressed="false">Мини-альбомы</button><button id="library-singles" type="button" aria-pressed="false">Синглы</button><button id="library-playlists" type="button" aria-pressed="false">Плейлисты</button></div>
         <div class="library-filter-actions">
           <span id="library-count">0</span>
+          <button class="icon-button pin-order-toggle" id="library-show-pins" type="button" aria-label="Закрепы в начале списка" aria-pressed="true" data-icon="pin"></button>
           <button class="icon-button" id="library-layout-toggle" type="button" title="Вид медиатеки" aria-label="Вид медиатеки" aria-controls="library-layout-menu" aria-expanded="false"><span id="album-order-caption"></span><span data-icon="grid"></span></button>
           <button class="icon-button" id="fullscreen-library" type="button" title="Развернуть медиатеку" aria-label="Развернуть медиатеку" data-icon="expand"></button>
         </div>
         <div class="library-layout-menu" id="library-layout-menu" hidden>
           <fieldset id="library-order"><legend>Сортировка</legend></fieldset>
           <div class="library-release-options">
-            <label class="settings-toggle"><input id="library-show-pins" type="checkbox" checked> Закрепы в начале списка</label>
             <label class="settings-toggle"><input id="library-combine-releases" type="checkbox"> Альбомы и мини-альбомы вместе</label>
           </div>
           <label class="library-size-control" for="library-size">Размер обложек <input id="library-size" type="range" min="54" max="150" step="1" value="76"></label>
@@ -70,10 +73,10 @@
         <button type="button" data-view="edit" aria-pressed="false">Эдиты</button>
         <button type="button" data-view="artists" aria-pressed="false">Исполнители</button>
         </div>
+        <button class="icon-button pin-order-toggle" id="browse-show-pins" type="button" aria-label="Закрепы в начале списка" aria-pressed="true" data-icon="pin"></button>
         <button class="icon-button" id="browse-layout-toggle" type="button" title="Вид разделов" aria-label="Вид разделов" aria-controls="browse-layout-menu" aria-expanded="false" data-icon="grid"></button>
         <div class="library-layout-menu" id="browse-layout-menu" hidden>
           <label class="settings-toggle"><input id="browse-combine-videos" type="checkbox"> AMV и эдиты вместе</label>
-          <label class="settings-toggle"><input id="browse-show-pins" type="checkbox" checked> Закрепы в начале списка</label>
         </div>
         <button class="icon-button" id="fullscreen-albums" type="button" title="Развернуть центральную панель" aria-label="Развернуть центральную панель" data-icon="expand"></button>
       </nav>
@@ -154,6 +157,8 @@
         <img id="room-preview-cover" alt="" referrerpolicy="no-referrer" hidden>
         <strong id="room-preview-title"></strong>
         <div class="full-controls" id="room-full-controls">
+          <button class="icon-button" id="room-full-previous" type="button" aria-label="Предыдущий трек" data-icon="previous" disabled></button>
+          <button class="icon-button" id="room-full-next" type="button" aria-label="Следующий трек" data-icon="next" disabled></button>
           <div class="timeline">
             <span id="room-full-elapsed">0:00</span>
             <div class="waveform-control">
@@ -221,45 +226,117 @@
   </dialog>
   <dialog id="stats-dialog" aria-labelledby="stats-title">
     <form class="settings-head" method="dialog"><h2 id="stats-title">Статистика прослушивания</h2><button class="icon-button" aria-label="Закрыть статистику" data-icon="close"></button></form>
-    <p id="stats-summary"></p><details id="stats-room-friends" hidden><summary>Слушали вместе</summary><ul id="stats-room-friend-items"></ul></details><details id="stats-online-artists" hidden><summary>Исполнители из онлайн-очереди</summary><ul id="stats-online-artist-items"></ul></details>
-    <div id="stats-view-switch" class="library-switch" role="group" aria-label="Вид статистики">
-      <button type="button" data-stats-view="tracks" aria-pressed="true">Треки</button>
-      <button type="button" data-stats-view="artists" aria-pressed="false">Исполнители</button>
-      <button type="button" data-stats-view="albums" aria-pressed="false">Альбомы</button>
-      <button type="button" data-stats-view="eps" aria-pressed="false">Мини-альбомы</button>
-      <button type="button" data-stats-view="playlists" aria-pressed="false">Плейлисты</button>
-    </div>
-    <button class="shortcut-key" id="stats-random" type="button" aria-pressed="false">Рандом</button>
-    <div id="stats-track-panel">
-    <table><thead><tr><th scope="col"><button type="button" data-stats-sort="title">Трек</button></th><th scope="col"><button type="button" data-stats-sort="plays">Прослушивания</button></th><th scope="col"><button type="button" data-stats-sort="seconds">Время</button></th></tr></thead><tbody id="stats-rows"></tbody></table>
-    <button id="stats-more" class="more-button" type="button" hidden></button>
-    <details id="stats-rare" hidden>
-      <summary id="stats-rare-summary"></summary>
-      <table aria-label="Треки с малым числом прослушиваний"><tbody id="stats-rare-rows"></tbody></table>
-      <button id="stats-rare-more" class="more-button" type="button" hidden></button>
-    </details>
-    <details id="stats-unplayed" hidden>
-      <summary id="stats-unplayed-summary"></summary>
-      <table aria-label="Треки с нулём прослушиваний"><thead><tr><th scope="col"><button type="button" data-stats-sort="title">Трек</button></th><th scope="col"><button type="button" data-stats-sort="plays">Прослушивания</button></th><th scope="col"><button type="button" data-stats-sort="seconds">Время</button></th></tr></thead><tbody id="stats-unplayed-rows"></tbody></table>
-      <button id="stats-unplayed-more" class="more-button" type="button" hidden></button>
-    </details>
-    </div>
-    <div id="stats-artist-panel" hidden>
-      <p id="stats-artists-empty" hidden>В медиатеке нет исполнителей.</p>
-      <table><thead><tr><th scope="col">Исполнитель</th><th scope="col">Время</th></tr></thead><tbody id="stats-artist-rows"></tbody></table>
-      <button id="stats-artists-more" class="more-button" type="button" hidden></button>
-    </div>
-    <div id="stats-collection-panel" hidden>
-      <p id="stats-collections-empty" hidden>В медиатеке пока нет таких подборок.</p>
-      <table id="stats-collections-table">
-        <thead><tr>
-          <th scope="col"><button type="button" data-stats-sort="title">Название</button></th>
-          <th scope="col"><button type="button" data-stats-sort="plays">Прослушивания треков</button></th>
-          <th scope="col"><button type="button" data-stats-sort="seconds">Время</button></th>
-        </tr></thead>
-        <tbody id="stats-collection-rows"></tbody>
-      </table>
-      <button id="stats-collections-more" class="more-button" type="button" hidden></button>
+    <nav class="stats-pages" aria-label="Страницы статистики">
+      <button type="button" data-stats-page="local" aria-pressed="true" aria-controls="stats-local-page">Локальная</button>
+      <button type="button" data-stats-page="online" aria-pressed="false" aria-controls="stats-online-page">Слушали вместе</button>
+    </nav>
+    <div id="stats-page-scroll">
+      <div id="stats-local-page">
+        <dl class="stats-summary">
+          <div><dt>Прослушивания</dt><dd id="stats-total-plays"></dd></div>
+          <div><dt>Время прослушивания</dt><dd id="stats-total-time"></dd></div>
+        </dl>
+        <div id="stats-view-switch" class="library-switch" role="group" aria-label="Вид статистики">
+          <button type="button" data-stats-view="tracks" aria-pressed="true">Треки</button>
+          <button type="button" data-stats-view="artists" aria-pressed="false">Исполнители</button>
+          <button type="button" data-stats-view="albums" aria-pressed="false">Альбомы</button>
+          <button type="button" data-stats-view="eps" aria-pressed="false">Мини-альбомы</button>
+          <button type="button" data-stats-view="playlists" aria-pressed="false">Плейлисты</button>
+        </div>
+        <div id="stats-track-panel">
+          <p id="stats-tracks-empty" hidden>В медиатеке пока нет треков.</p>
+          <table id="stats-track-table" aria-label="Прослушанные треки">
+            <thead><tr>
+              <th scope="col"><button type="button" data-stats-sort="title">Трек</button></th>
+              <th scope="col" class="stats-artist-cell"><button type="button" data-stats-sort="artist">Исполнитель</button></th>
+              <th scope="col" class="stats-plays-cell"><button type="button" data-stats-sort="plays">Прослушивания</button></th>
+              <th scope="col" class="stats-time-cell"><button type="button" data-stats-sort="seconds">Время</button></th>
+            </tr></thead>
+            <tbody id="stats-rows"></tbody>
+          </table>
+          <button id="stats-more" class="more-button" type="button" hidden></button>
+          <details id="stats-rare" hidden>
+            <summary id="stats-rare-summary"></summary>
+            <table aria-label="Треки с малым числом прослушиваний">
+              <thead><tr>
+                <th scope="col"><button type="button" data-stats-sort="title">Трек</button></th>
+                <th scope="col" class="stats-artist-cell"><button type="button" data-stats-sort="artist">Исполнитель</button></th>
+                <th scope="col" class="stats-plays-cell"><button type="button" data-stats-sort="plays">Прослушивания</button></th>
+                <th scope="col" class="stats-time-cell"><button type="button" data-stats-sort="seconds">Время</button></th>
+              </tr></thead>
+              <tbody id="stats-rare-rows"></tbody>
+            </table>
+            <button id="stats-rare-more" class="more-button" type="button" hidden></button>
+          </details>
+          <details id="stats-unplayed" hidden>
+            <summary id="stats-unplayed-summary"></summary>
+            <table aria-label="Треки с нулём прослушиваний">
+              <thead><tr>
+                <th scope="col"><button type="button" data-stats-sort="title">Трек</button></th>
+                <th scope="col" class="stats-artist-cell"><button type="button" data-stats-sort="artist">Исполнитель</button></th>
+                <th scope="col" class="stats-plays-cell"><button type="button" data-stats-sort="plays">Прослушивания</button></th>
+                <th scope="col" class="stats-time-cell"><button type="button" data-stats-sort="seconds">Время</button></th>
+              </tr></thead>
+              <tbody id="stats-unplayed-rows"></tbody>
+            </table>
+            <button id="stats-unplayed-more" class="more-button" type="button" hidden></button>
+          </details>
+        </div>
+        <div id="stats-artist-panel" hidden>
+          <p id="stats-artists-empty" hidden>В медиатеке пока нет исполнителей.</p>
+          <table id="stats-artists-table" aria-label="Статистика исполнителей">
+            <thead><tr><th scope="col">Исполнитель</th><th scope="col" class="stats-time-cell">Время</th></tr></thead>
+            <tbody id="stats-artist-rows"></tbody>
+          </table>
+          <button id="stats-artists-more" class="more-button" type="button" hidden></button>
+        </div>
+        <div id="stats-collection-panel" hidden>
+          <p id="stats-collections-empty" hidden>В медиатеке пока нет таких подборок.</p>
+          <table id="stats-collections-table" aria-label="Статистика подборок">
+            <thead><tr>
+              <th scope="col"><button type="button" data-stats-sort="title">Название</button></th>
+              <th scope="col" class="stats-artist-cell"><button type="button" data-stats-sort="artist">Исполнитель</button></th>
+              <th scope="col" class="stats-plays-cell"><button type="button" data-stats-sort="plays">Прослушивания</button></th>
+              <th scope="col" class="stats-time-cell"><button type="button" data-stats-sort="seconds">Время</button></th>
+            </tr></thead>
+            <tbody id="stats-collection-rows"></tbody>
+          </table>
+          <button id="stats-collections-more" class="more-button" type="button" hidden></button>
+        </div>
+      </div>
+      <div id="stats-online-page" hidden>
+        <section class="stats-online-section" aria-labelledby="stats-peers-title">
+          <h3 id="stats-peers-title">С кем слушали</h3>
+          <p id="stats-peers-empty" hidden>Пока нет совместных прослушиваний.</p>
+          <table id="stats-peers-table">
+            <thead><tr><th scope="col">Участник</th><th scope="col" class="stats-time-cell">Время</th></tr></thead>
+            <tbody id="stats-peers-rows"></tbody>
+          </table>
+          <button id="stats-peers-more" class="more-button" type="button" hidden></button>
+        </section>
+        <section class="stats-online-section" aria-labelledby="stats-room-artists-title">
+          <h3 id="stats-room-artists-title">Исполнители из онлайн-очереди</h3>
+          <p id="stats-room-artists-empty" hidden>Пока нет исполнителей в статистике комнат.</p>
+          <table id="stats-room-artists-table">
+            <thead><tr><th scope="col">Исполнитель</th><th scope="col" class="stats-time-cell">Время</th></tr></thead>
+            <tbody id="stats-room-artists-rows"></tbody>
+          </table>
+          <button id="stats-room-artists-more" class="more-button" type="button" hidden></button>
+        </section>
+        <section class="stats-online-section" aria-labelledby="stats-room-tracks-title">
+          <h3 id="stats-room-tracks-title">Треки в комнатах</h3>
+          <p id="stats-room-tracks-empty" hidden>Пока нет треков в статистике комнат.</p>
+          <table id="stats-room-tracks-table">
+            <thead><tr>
+              <th scope="col"><button type="button" data-stats-sort="title">Трек</button></th>
+              <th scope="col" class="stats-artist-cell"><button type="button" data-stats-sort="artist">Исполнитель</button></th>
+              <th scope="col" class="stats-time-cell"><button type="button" data-stats-sort="seconds">Время</button></th>
+            </tr></thead>
+            <tbody id="stats-room-tracks-rows"></tbody>
+          </table>
+          <button id="stats-room-tracks-more" class="more-button" type="button" hidden></button>
+        </section>
+      </div>
     </div>
   </dialog>
   <dialog id="playlist-dialog" aria-labelledby="playlist-dialog-title">
@@ -274,16 +351,6 @@
     </form>
   </dialog>
   <div id="drop-zone" class="drop-zone" popover="manual"><span data-icon="folder"></span><span id="drop-zone-label"></span></div>
-  <dialog id="update-dialog" aria-labelledby="update-title">
-    <form method="dialog">
-      <h2 id="update-title">Обновления плеера</h2>
-      <p id="update-status" role="status"></p>
-      <div class="dialog-actions">
-        <button type="submit" autofocus>Закрыть</button>
-        <button id="open-update-release" class="accent-button" type="button" hidden>Открыть GitHub</button>
-      </div>
-    </form>
-  </dialog>
   <dialog id="tags-dialog" aria-labelledby="tags-title">
     <form id="tags-form" method="dialog">
       <h2 id="tags-title">Теги и настроение</h2>
@@ -402,8 +469,11 @@
         <p>Видимость статуса настраивается в Discord в разделе «Трансляция активности».</p>
         <p id="discord-presence-status" role="status"></p>
       </div></details>
-      <details class="settings-section"><summary>Discord-бот</summary><div class="settings-section-content">
-        <label>Голосовой канал или приглашение<input id="discord-bot-channel" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://discord.com/channels/…"></label>
+      <details class="settings-section" id="discord-bot-settings"><summary>Discord-бот</summary><div class="settings-section-content">
+        <label>Канал трансляции
+          <select id="discord-voice-mode"><option value="auto">Мой текущий войс</option><option value="manual">Указать вручную</option></select>
+        </label>
+        <label id="discord-bot-channel-field" hidden>Голосовой канал или приглашение<input id="discord-bot-channel" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://discord.com/channels/…"></label>
         <label>Токен бота<input id="discord-bot-token" type="password" autocomplete="off" spellcheck="false"></label>
         <div class="settings-actions">
           <button class="shortcut-key" id="discord-bot-save" type="button">Сохранить</button>
@@ -435,7 +505,7 @@
     <form method="dialog">
       <div class="settings-head">
         <h2 id="room-title">Слушать вместе</h2>
-        <button class="icon-button" aria-label="Закрыть" data-icon="close"></button>
+        <button class="icon-button" aria-label="Закрыть" data-icon="close" formnovalidate></button>
       </div>
       <div id="room-connect" class="settings-section-content">
         <div class="room-mode-switch" role="group" aria-label="Действие с комнатой">
@@ -444,14 +514,12 @@
         </div>
         <section id="room-create-fields">
         <label>Участников, включая тебя
-          <select id="room-capacity">
-            <option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option>
-          </select>
+          <input id="room-capacity" class="room-capacity" type="number" inputmode="numeric" min="2" max="10" step="1" value="2">
         </label>
         <label>Права по умолчанию
           <select id="room-approval">
-            <option value="blocked">Без прав</option>
             <option value="auto">Полные права</option>
+            <option value="blocked">Без прав</option>
           </select>
         </label>
         <label class="settings-toggle"><input id="room-wait-ready" type="checkbox"> Ждать готовности всех участников</label>
@@ -472,20 +540,28 @@
         <div id="room-discord-access" class="settings-section-content" hidden>
           <label class="settings-toggle"><input id="room-discord-invites" type="checkbox"> Приглашения в Discord</label>
           <p id="room-discord-invite-status" role="status" hidden></p>
+          <div class="settings-actions">
+            <button class="shortcut-key" id="room-discord-send" type="button" hidden>Отправить в чат войса</button>
+            <span id="room-discord-send-status" role="status" hidden></span>
+          </div>
           <div id="room-discord-requests" class="settings-section-content" hidden></div>
         </div>
         <div class="settings-head room-session-head"><p id="room-members"></p>
           <button class="icon-button" id="room-open-settings" type="button" aria-label="Настройки комнаты" title="Настройки комнаты" data-icon="settings" hidden></button>
+        </div>
+        <div id="room-live-capacity-row" hidden>
+          <label>Всего мест
+            <input id="room-live-capacity" class="room-capacity" type="number" inputmode="numeric" min="2" max="10" step="1" value="2" aria-describedby="room-capacity-status">
+          </label>
+          <button id="room-apply-capacity" class="shortcut-key" type="button" disabled>Применить</button>
+          <p id="room-capacity-status" role="status" hidden></p>
         </div>
         <section id="room-settings" hidden>
           <label>Права по умолчанию<select id="room-permission"></select></label>
           <div id="room-participants"></div>
         </section>
         <div id="room-proposals" hidden></div>
-        <div id="room-discord" class="settings-section-content" hidden>
-          <div class="settings-actions"><button class="shortcut-key" id="room-discord-toggle" type="button">Транслировать в Discord</button></div>
-          <p id="room-discord-status" role="status" hidden></p>
-        </div>
+        <p id="room-discord-status" role="status" hidden></p>
         <div class="settings-actions">
           <button class="shortcut-key" id="room-leave" type="button">Выйти</button>
         </div>

@@ -574,6 +574,7 @@ async fn index_translations(
 mod telegram;
 mod room_relay;
 mod room_files;
+mod room_link;
 
 #[tauri::command]
 fn close_panel_window(window: tauri::WebviewWindow, panel: &str) -> Result<(), String> {
@@ -589,16 +590,24 @@ fn close_panel_window(window: tauri::WebviewWindow, panel: &str) -> Result<(), S
     Ok(())
 }
 
+fn display_player_version(version: &str) -> String {
+    match version.split_once("-dev.") {
+        Some((release, revision)) => format!("{release}.{revision}"),
+        None => version.strip_suffix(".0").unwrap_or(version).to_owned(),
+    }
+}
+
 fn main() {
+    room_link::forward_launch_invite();
     let Some(_instance) = single_instance() else { return; };
     tauri::Builder::default()
         .setup(|app| {
+            room_link::register();
             let handle = app.handle().clone();
             if let Ok(cache) = handle.path().app_cache_dir() {
                 let _ = audio_session::start(&cache);
             }
-            let version = app.package_info().version.to_string();
-            let version = version.strip_suffix(".0").unwrap_or(&version);
+            let version = display_player_version(&app.package_info().version.to_string());
             let app_title = format!("Крутой Player {version}");
             if let Some(popup) = app.get_webview_window("now-playing") {
                 popup.set_title(&format!("{app_title} — Сейчас играет"))?;
@@ -676,6 +685,7 @@ fn main() {
             }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
                 discord_presence::close();
+                discord_voice::close();
                 room_relay::close();
                 room_files::close();
                 window.app_handle().exit(0);
@@ -688,6 +698,7 @@ fn main() {
             open_player_releases,
             room_relay::start_room_relay,
             room_relay::stop_room_relay,
+            room_link::take_room_link,
             room_files::room_file_size,
             room_files::read_room_piece,
             room_files::buffer_room_track,
@@ -702,6 +713,8 @@ fn main() {
             discord_voice::discord_bot_icon,
             discord_voice::discord_voice_resolve_invite,
             discord_voice::discord_voice_start,
+            discord_voice::discord_voice_update,
+            discord_voice::discord_voice_invite,
             discord_voice::discord_voice_stop,
             telegram::telegram_token,
             telegram::telegram_request,
@@ -755,8 +768,8 @@ fn single_instance() -> Option<PlayerInstance> {
     unsafe {
         let mutex = PlayerInstance(CreateMutexW(None, false, w!("Local\\KrutoyPlayer.Main")).ok()?);
         if GetLastError() != ERROR_ALREADY_EXISTS { return Some(mutex); }
-        let version = env!("CARGO_PKG_VERSION");
-        let title: Vec<u16> = format!("Крутой Player {}\0", version.strip_suffix(".0").unwrap_or(version)).encode_utf16().collect();
+        let version = display_player_version(env!("CARGO_PKG_VERSION"));
+        let title: Vec<u16> = format!("Крутой Player {version}\0").encode_utf16().collect();
         if let Ok(window) = FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) {
             let _ = ShowWindow(window, SW_RESTORE);
             let _ = SetForegroundWindow(window);
