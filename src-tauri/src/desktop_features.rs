@@ -34,6 +34,10 @@ pub fn request_quit(app: &AppHandle) {
         let quit = "if (window.quitFromTray) window.quitFromTray(); else window.__TAURI__.core.invoke('quit_player');";
         if main.eval(quit).is_ok() { return; }
     }
+    exit_player(app);
+}
+
+pub fn exit_player(app: &AppHandle) {
     crate::discord_presence::close();
     crate::discord_voice::close();
     crate::room_relay::close();
@@ -102,11 +106,7 @@ pub fn install_tray(app: &AppHandle, title: &str) -> tauri::Result<()> {
 #[tauri::command]
 pub fn quit_player(window: WebviewWindow) {
     if window.label() == "main" {
-        crate::discord_presence::close();
-        crate::discord_voice::close();
-        crate::room_relay::close();
-        crate::room_files::close();
-        window.app_handle().exit(0);
+        exit_player(window.app_handle());
     }
 }
 

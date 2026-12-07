@@ -250,12 +250,31 @@ struct VoiceChannel {
 pub struct VoiceTarget {
     id: String,
     channel: Option<VoiceChannel>,
+    listening: Option<ListeningTotals>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ListeningTotals {
+    millis: u64,
+    plays: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceTrack {
+    title: String,
+    artist: String,
+    album: String,
+    album_artist: String,
+    host: String,
+    host_id: String,
 }
 
 #[derive(Deserialize, Serialize)]
 pub struct VoicePlayback {
     current: String,
     path: String,
+    track: Option<VoiceTrack>,
     position: f64,
     duration: f64,
     playing: bool,
@@ -316,12 +335,17 @@ pub async fn discord_voice_start(window: WebviewWindow, target: VoiceTarget) -> 
         let output = active.child.stdout.take().ok_or("Бот Discord не запустился.")?;
         send(active.input.as_mut().ok_or("Бот Discord не запустился.")?, &json!({
             "token": credential.token, "channel": target.channel, "userId": user_id, "ffmpeg": ffmpeg,
+            "listening": target.listening,
         }))?;
         let id = active.id.clone();
         thread::spawn(move || {
             let mut failed = false;
             for line in BufReader::new(output).lines().map_while(Result::ok) {
                 let Ok(status) = serde_json::from_str::<Value>(&line) else { continue; };
+                if let Some(sample) = status["listening"].as_object() {
+                    let _ = window.emit("discord-voice-listening", sample);
+                    continue;
+                }
                 let Some(message) = status["message"].as_str() else { continue; };
                 if let Some(request) = status["inviteRequest"].as_str() {
                     let _ = window.emit("discord-voice-invite-result", (&id, request, message));
@@ -351,11 +375,11 @@ fn send_to_voice(id: &str, value: &Value) -> Result<(), String> {
 pub async fn discord_voice_update(
     window: WebviewWindow,
     id: String,
-    source: Option<VoicePlayback>,
+    mut source: Option<VoicePlayback>,
 ) -> Result<(), String> {
     main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
-        if let Some(track) = &source {
+        if let Some(track) = source.as_mut() {
             let file = Path::new(&track.path);
             if !file.is_absolute()
                 || !window.app_handle().asset_protocol_scope().is_allowed(file)
@@ -364,6 +388,15 @@ pub async fn discord_voice_update(
             {
                 send_to_voice(&id, &json!({ "playback": null }))?;
                 return Err("Боту недоступен файл текущего трека.".into());
+            }
+            if let Some(info) = track.track.as_mut() {
+                use crate::discord_presence::presence_text;
+                info.title = presence_text(&info.title, "Без названия");
+                info.artist = presence_text(&info.artist, "");
+                info.album = presence_text(&info.album, "");
+                info.album_artist = presence_text(&info.album_artist, "");
+                info.host = presence_text(&info.host, "Ведущий");
+                info.host_id = presence_text(&info.host_id, "");
             }
         }
         send_to_voice(&id, &json!({ "playback": source }))

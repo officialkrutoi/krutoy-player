@@ -1,6 +1,6 @@
 import { coverThumbnail } from './discord-presence.js';
 
-export function setupDiscordVoice(native, { isGuest, playback, roomInvite, inviteTrack, notify }) {
+export function setupDiscordVoice(native, { isGuest, playback, roomInvite, inviteTrack, listening, notify }) {
   const byId = id => document.getElementById(id);
   const channel = byId('discord-bot-channel');
   const mode = byId('discord-voice-mode');
@@ -83,6 +83,7 @@ export function setupDiscordVoice(native, { isGuest, playback, roomInvite, invit
     run = undefined;
     clearInterval(prior?.timer);
     broadcastMessage = text;
+    listening.flush();
     render();
     return prior;
   }
@@ -169,6 +170,7 @@ export function setupDiscordVoice(native, { isGuest, playback, roomInvite, invit
   }
 
   const listeners = Promise.all([
+    native.event?.listen('discord-voice-listening', ({ payload }) => listening.add(payload)),
     native.event?.listen('discord-voice-status', ({ payload: [id, phase, text] }) => {
       if (run?.id !== id) return;
       if (phase === 'error' || phase === 'closed') forgetRun(text);
@@ -205,7 +207,7 @@ export function setupDiscordVoice(native, { isGuest, playback, roomInvite, invit
       await listeners;
       const selected = mode.value === 'manual' ? await target(channel.value.trim()) : null;
       if (run !== active) return;
-      await invoke('discord_voice_start', { target: { channel: selected, id: active.id } });
+      await invoke('discord_voice_start', { target: { channel: selected, id: active.id, listening: listening.summary() } });
       if (run !== active) { await invoke('discord_voice_stop', { id: active.id }); return; }
       active.started = true;
       update(true);

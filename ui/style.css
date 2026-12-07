@@ -27,6 +27,8 @@ svg { width: 19px; height: 19px; display: block; flex: none; }
 #check-updates { display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: none; min-height: 32px; width: 168px; margin-inline-start: 4px; white-space: nowrap; }
 #check-updates svg { width: 16px; height: 16px; }
 #check-updates[data-update-available] { color: var(--accent); }
+#check-updates[aria-busy=true] { opacity: .7; }
+.update-button-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .wordmark { justify-self: start; display: flex; align-items: center; gap: 10px; padding: 0; font-size: 17px; font-weight: 750; letter-spacing: -.035em; }
 .brand-icon { background: var(--accent); color: var(--on-accent); width: 35px; height: 35px; border-radius: 11px; display: grid; place-items: center; }
 .search { display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--muted); background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 0 12px; height: 41px; }
@@ -524,6 +526,11 @@ dialog label.settings-toggle { display: flex; align-items: center; gap: 6px; }
 .stats-summary > div { flex: 1 1 135px; padding: 9px 11px; border-radius: 8px; background: var(--surface); }
 .stats-summary dt { color: var(--muted); font-size: 12px; }
 .stats-summary dd { margin: 3px 0 0; font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.discord-stats-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; padding: 4px; background: var(--selection); border: 1px solid var(--line); border-radius: 12px; }
+.discord-stats-summary > div { background: transparent; border-radius: 0; padding: 12px; }
+.discord-stats-summary > div + div { border-inline-start: 1px solid var(--line); }
+.discord-stats-summary dd { font-size: 20px; }
+.discord-stats-album { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; }
 #stats-dialog p { margin-block: 10px; }
 #stats-dialog table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 13px; margin-top: 10px; }
 #stats-dialog th, #stats-dialog td { padding: 8px 10px; text-align: left; overflow-wrap: anywhere; }

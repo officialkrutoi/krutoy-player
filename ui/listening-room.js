@@ -212,7 +212,8 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
       size = mediaSize;
       cover = coverSize ? { size: coverSize, mime: track.coverMime } : undefined;
       offer = await call(who, '/offer', {
-        title: track.title, artist: track.artist, duration: track.duration, before: track.before, previous: track.previous,
+        title: track.title, artist: track.artist, album: track.album, albumArtist: track.albumArtist,
+        duration: track.duration, before: track.before, previous: track.previous,
         ext, size, cover, thumb: track.thumb,
       });
       if (session !== who) throw Error('Комната закрыта.');

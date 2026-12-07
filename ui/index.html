@@ -229,6 +229,7 @@
     <nav class="stats-pages" aria-label="Страницы статистики">
       <button type="button" data-stats-page="local" aria-pressed="true" aria-controls="stats-local-page">Локальная</button>
       <button type="button" data-stats-page="online" aria-pressed="false" aria-controls="stats-online-page">Слушали вместе</button>
+      <button type="button" data-stats-page="discord" aria-pressed="false" aria-controls="stats-discord-page">Discord-бот</button>
     </nav>
     <div id="stats-page-scroll">
       <div id="stats-local-page">
@@ -336,6 +337,29 @@
           </table>
           <button id="stats-room-tracks-more" class="more-button" type="button" hidden></button>
         </section>
+      </div>
+      <div id="stats-discord-page" hidden>
+        <dl class="stats-summary discord-stats-summary">
+          <div><dt>Время в войсе</dt><dd id="stats-discord-time"></dd></div>
+          <div><dt>Прослушивания</dt><dd id="stats-discord-plays"></dd></div>
+          <div><dt>Треки</dt><dd id="stats-discord-tracks"></dd></div>
+        </dl>
+        <div id="stats-discord-switch" class="library-switch" role="group" aria-label="Статистика Discord-бота">
+          <button type="button" data-discord-stats-view="tracks" aria-pressed="true">Треки</button>
+          <button type="button" data-discord-stats-view="albums" aria-pressed="false">Альбомы</button>
+          <button type="button" data-discord-stats-view="hosts" aria-pressed="false">Ведущие</button>
+        </div>
+        <p id="stats-discord-empty" hidden></p>
+        <table id="stats-discord-table">
+          <thead><tr>
+            <th scope="col"><button id="stats-discord-title-sort" type="button" data-stats-sort="title">Трек</button></th>
+            <th scope="col" class="stats-artist-cell"><button id="stats-discord-artist-sort" type="button" data-stats-sort="artist">Исполнитель</button></th>
+            <th scope="col" class="stats-plays-cell"><button type="button" data-stats-sort="plays">Прослушивания</button></th>
+            <th scope="col" class="stats-time-cell"><button type="button" data-stats-sort="seconds">Время</button></th>
+          </tr></thead>
+          <tbody id="stats-discord-rows"></tbody>
+        </table>
+        <button id="stats-discord-more" class="more-button" type="button" hidden></button>
       </div>
     </div>
   </dialog>

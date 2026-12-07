@@ -115,8 +115,9 @@ function publicState(room, host = false, guestKey) {
     waiting: Boolean(readiness), readyCycle: readiness?.cycle,
     ready: readiness ? Number(readiness.host) + [...readiness.guests].filter(key => guests.has(key)).length : 0,
     ...(host && { proposals: [...proposals.values()].filter(item => item.approved || item.state === 'ready')
-      .map(item => ({ id: item.id, title: item.title, artist: item.artist, duration: item.duration, video: item.video,
-        approved: item.approved, extension: item.extension, sender: item.sender, thumb: item.thumb,
+      .map(item => ({ id: item.id, title: item.title, artist: item.artist, album: item.album, albumArtist: item.albumArtist,
+        duration: item.duration, video: item.video,
+        approved: item.approved, extension: item.extension, sender: item.sender, senderProfile: item.senderProfile, thumb: item.thumb,
         cover: Boolean(item.cover && item.cover.received === item.cover.size), before: item.before, previous: item.previous, transfer: transferState(item),
         localMedia: item.state === 'ready' ? item.media.path : undefined })) }),
   };
@@ -414,9 +415,12 @@ const server = createServer(async (req, res) => {
       const media = { path: join(room.storage, id + extension), mime, size: entry.size, received: 0 };
       const cover = entry.cover && { path: join(room.storage, id + '.cover'), mime: entry.cover.mime, size: entry.cover.size, received: 0 };
       const before = permission === 'auto' && entry.before !== room.playback.current && room.tracks.has(entry.before) ? entry.before : undefined;
+      const guest = room.guests.get(key);
       const proposal = { id, mime, extension, media, cover, approved: permission === 'auto', before, previous, owner: key,
-        state: 'loading', controller: new AbortController(), thumb: thumbnail(entry.thumb), sender: room.guests.get(key).name,
+        state: 'loading', controller: new AbortController(), thumb: thumbnail(entry.thumb), sender: guest.name, senderProfile: guest.profile,
         title: String(entry.title || 'Трек').slice(0, 200), artist: String(entry.artist || '').slice(0, 150),
+        album: typeof entry.album === 'string' ? entry.album.slice(0, 150) : '',
+        albumArtist: typeof entry.albumArtist === 'string' ? entry.albumArtist.slice(0, 150) : '',
         duration: Number.isFinite(entry.duration) ? Math.max(0, entry.duration) : 0, video: mime.startsWith('video/') || ['.rm', '.rmvb'].includes(extension) };
       room.proposals.set(id, proposal);
       if (proposal.approved) addRoomEvent(room, previous ? 'previous' : 'add', proposal.sender, proposal.title);

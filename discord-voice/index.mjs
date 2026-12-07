@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
-import { ButtonStyle, ChannelType, Client, ComponentType, escapeMarkdown, Events, GatewayIntentBits, MessageFlags, PermissionFlagsBits } from 'discord.js';
+import { ActivityType, ButtonStyle, ChannelType, Client, ComponentType, escapeMarkdown, Events, GatewayIntentBits, MessageFlags, PermissionFlagsBits } from 'discord.js';
 import {
   AudioPlayerStatus, createAudioPlayer, createAudioResource, entersState,
   joinVoiceChannel, NoSubscriberBehavior, StreamType, VoiceConnectionStatus,
@@ -79,7 +79,7 @@ function inviteText(value) {
   return escapeMarkdown(value.replace(/\s+/gu, ' ').trim().slice(0, 128));
 }
 
-function inviteTime(seconds) {
+function clockTime(seconds) {
   seconds = Math.max(0, Math.floor(seconds));
   return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
 }
@@ -109,7 +109,7 @@ async function sendRoomInvite(channel, client, { invitation, inviter, inviteRequ
       'Пригласил ' + sender,
     ];
     if (track) {
-      const time = inviteTime(track.position) + (track.duration > 0 ? ' / ' + inviteTime(track.duration) : '');
+      const time = clockTime(track.position) + (track.duration > 0 ? ' / ' + clockTime(track.duration) : '');
       lines.push('', '**' + (inviteText(track.title) || 'Без названия') + '**',
         inviteText(track.artist) || 'Неизвестный исполнитель', track.paused ? 'На паузе · ' + time : time);
     }
@@ -145,6 +145,7 @@ function audioDecoder(ffmpeg, path, position) {
   return spawn(ffmpeg, [
     '-hide_banner', '-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'file,pipe',
     '-ss', position.toFixed(3), '-i', path, '-map', '0:a:0', '-vn', '-sn', '-dn',
+    '-af', 'volume=0.5',
     '-ac', '2', '-ar', '48000', '-c:a', 'libopus', '-b:a', '128k', '-application', 'audio',
     '-frame_duration', '20', '-page_duration', '20000', '-f', 'opus', 'pipe:1',
   ], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -165,11 +166,69 @@ async function broadcast(config, signal, inputState) {
   client.on(Events.Error, () => {});
   const player = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Stop } });
   let connection, decoder, previous, attempt;
+  const total = { millis: config.listening?.millis || 0, plays: config.listening?.plays || 0 };
+  let stream, playCount, audience = false;
+  let lastPresence = '', nextPresence = 0;
   let failed = false;
   let disconnectedAt;
   let disconnected;
 
+  function flushListening() {
+    if (!stream?.pending) return;
+    send({ listening: { track: stream.view.track, millis: stream.pending, plays: stream.plays } });
+    stream.pending = stream.plays = 0;
+  }
+
+  function sampleListening() {
+    if (!stream?.view.track) return;
+    const position = stream.resource.playbackDuration;
+    const delta = position - stream.sampled;
+    stream.sampled = position;
+    if (!(delta > 0) || !audience) return;
+    stream.pending += delta;
+    total.millis += delta;
+    playCount.millis += delta;
+    const threshold = Math.min(30000, stream.view.duration > 0 ? stream.view.duration * 500 : 30000);
+    if (!playCount.counted && playCount.millis >= threshold) {
+      playCount.counted = true;
+      stream.plays = 1;
+      total.plays++;
+    }
+    if (stream.pending >= 1000) flushListening();
+  }
+
+  function publishPresence(view) {
+    if (Date.now() < nextPresence || !client.isReady()) return;
+    const minutes = Math.floor(total.millis / 60000);
+    const listened = (minutes >= 60 ? Math.floor(minutes / 60) + ' ч ' : '') + (minutes % 60) + ' мин';
+    const summary = total.plays + ' просл. · ' + listened;
+    let text = summary;
+    if (view?.track) {
+      const playing = stream?.view.current === view.current && player.state.status === AudioPlayerStatus.Playing;
+      const prefix = playing ? '▶ ' : (view.waiting || view.playing) && !failed ? '… ' : '⏸ ';
+      let position = playing ? stream.position + stream.resource.playbackDuration / 1000 : view.position;
+      if (view.duration > 0) position = Math.min(position, view.duration);
+      const time = clockTime(position) + (view.duration > 0 ? '/' + clockTime(view.duration) : '');
+      const suffix = ' · ' + time + ' · ' + summary;
+      const budget = 128 - prefix.length - suffix.length;
+      const name = [view.track.artist, view.track.title].filter(Boolean).join(' — ');
+      const title = name.length <= budget ? name : name.slice(0, budget - 1).replace(/[\uD800-\uDBFF]$/u, '') + '…';
+      text = prefix + title + suffix;
+    }
+    if (text === lastPresence) return;
+    nextPresence = Date.now() + 4200;
+    try {
+      client.user.setPresence({ activities: [{ name: 'Custom Status', type: ActivityType.Custom, state: text }] });
+      lastPresence = text;
+    } catch {
+      // A reconnect or a rejected status update must not interrupt voice playback.
+    }
+  }
+
   function stop() {
+    sampleListening();
+    flushListening();
+    stream = undefined;
     const process = decoder;
     decoder = undefined;
     player.stop(true);
@@ -183,13 +242,16 @@ async function broadcast(config, signal, inputState) {
     report('track-error', 'Бот не смог открыть звук текущего трека.');
   }
 
-  function play(path, position) {
+  function play(view, position) {
     stop();
     failed = false;
-    const current = decoder = audioDecoder(config.ffmpeg, path, position);
+    const current = decoder = audioDecoder(config.ffmpeg, view.path, position);
     current.once('error', () => fail(current));
     current.once('exit', code => { if (code !== 0) fail(current); });
-    player.play(createAudioResource(current.stdout, { inputType: StreamType.OggOpus, metadata: current }));
+    const resource = createAudioResource(current.stdout, { inputType: StreamType.OggOpus, metadata: current });
+    if (playCount?.current !== view.current) playCount = { current: view.current, millis: 0, counted: false };
+    stream = { resource, view, position, sampled: 0, pending: 0, plays: 0 };
+    player.play(resource);
   }
 
   player.on('error', error => fail(error.resource.metadata));
@@ -208,7 +270,14 @@ async function broadcast(config, signal, inputState) {
       selfDeaf: true, selfMute: false, daveEncryption: true,
     });
     connection.on('error', () => {});
+    function updateAudience() {
+      sampleListening();
+      audience = !channel.guild.members.me?.voice?.mute
+        && Boolean(channel.members?.some(member => !member.user.bot && !member.voice.deaf));
+    }
+    updateAudience();
     client.on(Events.VoiceStateUpdate, (before, after) => {
+      if (before.channelId === channel.id || after.channelId === channel.id) updateAudience();
       if (before.channelId !== channel.id || after.channelId === channel.id) return;
       if (after.id === client.user.id) disconnected = 'Бот отключён от голосового канала.';
       else if (after.id === config.userId) disconnected = 'Ты вышел из войса. Трансляция остановлена.';
@@ -226,6 +295,8 @@ async function broadcast(config, signal, inputState) {
     while (!signal.aborted) {
       if (disconnected) throw new BotError(disconnected);
       const view = inputState.playback;
+      const fresh = view && Date.now() - view.at < 8000;
+      sampleListening();
       if (connection.state.status !== VoiceConnectionStatus.Ready) {
         stop();
         attempt = previous = undefined;
@@ -234,7 +305,6 @@ async function broadcast(config, signal, inputState) {
         report('reconnecting', 'Бот переподключается к голосовому каналу…');
       } else {
         disconnectedAt = undefined;
-        const fresh = view && Date.now() - view.at < 8000;
         if (!fresh || !view.playing || view.waiting || !isAbsolute(view.path)) {
           stop();
           attempt = previous = undefined;
@@ -251,12 +321,13 @@ async function broadcast(config, signal, inputState) {
             if (view.duration && position >= view.duration) stop();
             else {
               report('buffering', 'Бот готовит звук трека…');
-              play(view.path, position);
+              play(view, position);
             }
           } else if (sameTrack && failed) report('track-error', 'Бот не смог открыть звук текущего трека.');
           previous = view;
         }
       }
+      publishPresence(fresh ? view : null);
       await delay(160, undefined, { signal });
     }
   } finally {

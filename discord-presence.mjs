@@ -1,6 +1,5 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createConnection } from 'node:net';
 import { createInterface } from 'node:readline';
@@ -9,16 +8,7 @@ const [clientId, playerPid, cloudflared] = process.argv.slice(2);
 const pid = Number(playerPid);
 if (!/^\d{17,20}$/.test(clientId || '') || !Number.isInteger(pid) || pid <= 0) process.exit(1);
 
-let playerIcon;
-try {
-  playerIcon = {
-    bytes: readFileSync(new URL('./discord-presence-icon.png', import.meta.url)),
-    path: '/icon/' + randomBytes(18).toString('base64url') + '.png',
-    contentType: 'image/png',
-  };
-} catch {
-  // The track artwork can still be displayed by builds without the application icon.
-}
+const playerIcon = 'https://raw.githubusercontent.com/officialkrutoi/krutoy-player/2c4e7b17308d0823d4ead90e95d8bffba2f65569/discord-presence-icon.png';
 
 function frame(opcode, body) {
   const data = Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body));
@@ -38,6 +28,7 @@ let lastActivity;
 let lastActivityNonce;
 let request;
 let visible = false;
+let hosting = false;
 let artistStatus = false;
 let room;
 let refusedRoom;
@@ -48,6 +39,7 @@ const inviteCode = /^[a-z0-9-]{1,63}\.[A-Za-z0-9_-]{24}$/;
 let artwork;
 let publishedCover;
 let publishedInvite;
+let publishedInviteType;
 let tunnel;
 let waitForCover = 0;
 let phase;
@@ -78,7 +70,7 @@ function openArtworkTunnel() {
     return;
   }
   const server = createServer((incoming, response) => {
-    const image = artwork && (incoming.url === playerIcon?.path ? playerIcon : artwork);
+    const image = artwork;
     if (!image || incoming.url !== image.path || !['GET', 'HEAD'].includes(incoming.method)) {
       response.writeHead(404).end();
       return;
@@ -139,47 +131,31 @@ function changeArtwork(encoded) {
   openArtworkTunnel();
 }
 
-function trackTitle(title, artist) {
-  const fold = value => value.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
-  const expected = fold(artist);
-  if (!expected) return title;
-  let clean = title;
-  for (;;) {
-    const separator = [...clean.matchAll(/\s+[-–—]\s+/gu)].find(match => fold(clean.slice(0, match.index)) === expected);
-    if (!separator) return clean;
-    const suffix = clean.slice(separator.index + separator[0].length).trim();
-    if (!suffix) return clean;
-    clean = suffix;
-  }
-}
-
 function activity() {
-  const advertised = room && room.invite !== refusedRoom;
-  const inviteable = advertised && room.members < room.capacity;
-  if (!visible && !advertised) return null;
-  const current = { type: 0, status_display_type: 0, details: advertised ? 'Слушать вместе' : 'Плеер открыт' };
-  if (visible && request) {
-    const { title, artist, start, end, paused, position } = request;
+  const track = visible && request;
+  const host = hosting || Boolean(room);
+  if (!track && !host) return null;
+  const type = track?.paused || (!track && !room) ? 2 : 0;
+  const current = { type, status_display_type: 0, details: 'Веду комнату' };
+  if (track) {
+    const { title, artist, start, end, paused, position } = track;
     const seconds = position || 0;
     const time = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
-    current.type = advertised ? 0 : 2;
     current.status_display_type = artistStatus ? 1 : 0;
-    const cleanTitle = trackTitle(title, artist);
-    current.details = paused ? (cleanTitle.slice(0, 100) + ' · Пауза ' + time).slice(0, 128) : cleanTitle;
-    current.state = artist;
+    current.details = paused ? (title.slice(0, 100) + ' · Пауза ' + time).slice(0, 128) : title;
+    current.state = host ? ('Веду комнату · ' + artist).slice(0, 128) : artist;
+    const cover = tunnel?.url && artwork ? tunnel.url + artwork.path : null;
+    if (cover) current.assets = { large_image: cover };
     if (!paused) {
       current.timestamps = { start };
       if (Number.isSafeInteger(end) && end > start) current.timestamps.end = end;
-    }
-    if (tunnel?.url && artwork) {
-      current.assets = { large_image: tunnel.url + artwork.path };
-      if (playerIcon) {
-        current.assets.small_image = tunnel.url + playerIcon.path;
-        current.assets.small_text = 'Крутой Player';
-      }
+      const label = host ? 'Крутой Player · Веду комнату' : 'Крутой Player';
+      current.assets = cover
+        ? { large_image: cover, small_image: playerIcon, small_text: label }
+        : { large_image: playerIcon, large_text: label };
     }
   }
-  if (inviteable) {
+  if (room && room.members < room.capacity && refusedRoom !== room.invite + ':' + type) {
     current.party = { id: createHash('sha256').update(room.invite).digest('base64url'), size: [room.members, room.capacity], privacy: 0 };
     current.secrets = { join: room.invite };
     current.instance = true;
@@ -222,8 +198,9 @@ function publish() {
   }
   lastUpdate = Date.now();
   lastActivity = key;
-  publishedCover = value?.assets?.large_image;
+  publishedCover = tunnel?.url && value?.assets?.large_image?.startsWith(tunnel.url + '/cover/');
   publishedInvite = value?.secrets?.join;
+  publishedInviteType = value?.type;
   socket.write(activityFrame(value));
 }
 
@@ -277,7 +254,8 @@ function connect(index = 0) {
           status('cover-unavailable');
           publish();
         } else if (publishedInvite) {
-          refusedRoom = publishedInvite;
+          refusedRoom = publishedInvite + ':' + publishedInviteType;
+          confirmedInvite = undefined;
           joinRequests.clear();
           roomEvent('unavailable');
           publish();
@@ -316,6 +294,7 @@ input.on('line', line => {
   try { value = JSON.parse(line); } catch { return; }
   if (value?.reply) { replyJoin(value.reply); return; }
   visible = value?.visible === true;
+  hosting = visible && value?.hosting === true;
   artistStatus = value?.artistStatus === true;
   request = visible ? value.track : null;
   if (room?.invite !== value?.room?.invite) {

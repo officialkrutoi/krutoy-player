@@ -6,6 +6,7 @@ mod discord_presence;
 mod discord_voice;
 mod media;
 mod taskbar;
+mod updater;
 mod waveform;
 
 use lofty::{
@@ -66,33 +67,6 @@ fn open_library_folder(app: AppHandle, path: String) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-fn open_player_releases(window: tauri::WebviewWindow) -> Result<(), String> {
-    use windows::{
-        core::{w, PCWSTR},
-        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
-    };
-
-    if window.label() != "main" {
-        return Err("Обновления доступны в главном окне.".into());
-    }
-    let result = unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            w!("https://github.com/officialkrutoi/krutoy-player/releases/latest"),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    if result.0 as isize > 32 {
-        Ok(())
-    } else {
-        Err("Не удалось открыть GitHub в браузере.".into())
-    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -598,6 +572,7 @@ fn display_player_version(version: &str) -> String {
 }
 
 fn main() {
+    if updater::finish_from_command_line() { return; }
     room_link::forward_launch_invite();
     let Some(_instance) = single_instance() else { return; };
     tauri::Builder::default()
@@ -684,18 +659,16 @@ fn main() {
                 }
             }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
-                discord_presence::close();
-                discord_voice::close();
-                room_relay::close();
-                room_files::close();
-                window.app_handle().exit(0);
+                desktop_features::exit_player(window.app_handle());
             }
         })
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             reveal_track,
             open_library_folder,
-            open_player_releases,
+            updater::check_player_update,
+            updater::prepare_player_update,
+            updater::apply_player_update,
             room_relay::start_room_relay,
             room_relay::stop_room_relay,
             room_link::take_room_link,
@@ -748,6 +721,8 @@ fn main() {
         .expect("could not launch Крутой Player");
 }
 
+const PLAYER_INSTANCE_NAME: windows::core::PCWSTR = windows::core::w!("Local\\KrutoyPlayer.Main");
+
 struct PlayerInstance(windows::Win32::Foundation::HANDLE);
 
 impl Drop for PlayerInstance {
@@ -758,7 +733,7 @@ impl Drop for PlayerInstance {
 
 fn single_instance() -> Option<PlayerInstance> {
     use windows::{
-        core::{PCWSTR, w},
+        core::PCWSTR,
         Win32::{
             Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
             System::Threading::CreateMutexW,
@@ -766,7 +741,7 @@ fn single_instance() -> Option<PlayerInstance> {
         },
     };
     unsafe {
-        let mutex = PlayerInstance(CreateMutexW(None, false, w!("Local\\KrutoyPlayer.Main")).ok()?);
+        let mutex = PlayerInstance(CreateMutexW(None, false, PLAYER_INSTANCE_NAME).ok()?);
         if GetLastError() != ERROR_ALREADY_EXISTS { return Some(mutex); }
         let version = display_player_version(env!("CARGO_PKG_VERSION"));
         let title: Vec<u16> = format!("Крутой Player {version}\0").encode_utf16().collect();

@@ -43,6 +43,7 @@ struct PresenceUpdate {
     track: Option<PresenceTrack>,
     room: Option<PresenceRoom>,
     visible: bool,
+    hosting: bool,
     artist_status: bool,
 }
 
@@ -224,7 +225,7 @@ pub(crate) fn node_script(name: &str) -> Result<(PathBuf, PathBuf, PathBuf), Str
     Ok((node, script, runtime))
 }
 
-fn presence_text(value: &str, fallback: &str) -> String {
+pub(crate) fn presence_text(value: &str, fallback: &str) -> String {
     let mut length = 0;
     let text: String = value
         .trim()
@@ -272,6 +273,7 @@ pub async fn discord_presence_update(
     mut track: Option<PresenceTrack>,
     room: Option<PresenceRoom>,
     visible: Option<bool>,
+    hosting: Option<bool>,
     artist_status: Option<bool>,
 ) -> Result<(), String> {
     if window.label() != "main" {
@@ -288,9 +290,11 @@ pub async fn discord_presence_update(
             track.thumbnail = None;
         }
     }
+    let visible = visible.unwrap_or(false);
     let update = PresenceUpdate {
         track,
-        visible: visible.unwrap_or(false),
+        visible,
+        hosting: visible && hosting.unwrap_or(false),
         artist_status: artist_status.unwrap_or(false),
         room: room.filter(|room| {
             is_invite(&room.invite)

@@ -1,8 +1,9 @@
 import { albumDuplicateCandidates, markAlbumDuplicates, mergeReleases, normalizedAlbumTitle, planCoverAlbums, sameAudio } from './album-identity.js';
 import { artistKey, resolveArtistCredits, splitCredit, stripArtistAnnotations } from './artist-credits.js';
 import { setTrackAccent } from './theme.js';
-import { setupDiscordPresence } from './discord-presence.js';
+import { discordTrackTitle, setupDiscordPresence } from './discord-presence.js';
 import { setupDiscordVoice } from './discord-voice.js';
+import { setupDiscordListening } from './discord-listening.js';
 import { animateLayout, animatePage, animateScale, motionEnabled, pressFeedback } from './motion.js';
 import { setupTelegram } from './telegram.js';
 import { report } from './diagnostics.js';
@@ -76,7 +77,6 @@ appVersion.then(version => {
   document.title = name;
   byId('player-name').textContent = name;
 });
-setupUpdateCheck(appVersion, native);
 const panel = byId('main-panel');
 const search = byId('search');
 const audio = byId('audio');
@@ -160,6 +160,7 @@ const albumPlays = new Map(Object.entries(JSON.parse(localStorage.getItem('album
 let albumsByTrack = new Map();
 let scanning = false;
 let active = null;
+let discordPlaybackRevision = 0;
 let media = audio;
 let queueOpen = false;
 let historyOpen = false;
@@ -1632,9 +1633,12 @@ function hostedThumbnail(track, index) {
 }
 async function suggestRoomTrack(track, before, previous) {
   const source = track.clip || track;
+  const album = albumsByTrack.get(track.path);
+  const artist = labelFor(track);
   const coverPath = track.cover || source.cover;
   const coverMime = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp' }[coverPath?.split('.').at(-1).toLowerCase()];
-  return listeningRoom.suggest({ title: track.title, artist: labelFor(track), path: source.path, duration: source.duration, video: source.video,
+  return listeningRoom.suggest({ title: track.title, artist, album: album?.title || track.album,
+    albumArtist: album?.artist || track.albumArtist || artist, path: source.path, duration: source.duration, video: source.video,
     coverPath: coverMime ? coverPath : null, coverUrl: coverMime ? mediaUrl(coverPath) : null, coverMime, before, previous,
     thumb: clipFrames.get(source.path) || roomThumbnails.get(source.path), makeThumbnail: () => roomThumbnail(track) });
 }
@@ -3789,12 +3793,20 @@ window.showStatusPopup = () => {
     : { title: 'Ничего не играет', artist: '' }, active ? playingArtwork : null, true);
 };
 
+async function saveBeforeExit() {
+  saveLastTrack();
+  listening.sample(media);
+  saveRoomStats();
+  discordListening.flush();
+  if (volumeSaveTimer) saveVolume();
+  rememberPagePosition();
+  persistPages();
+  await listening.flush();
+}
+
 window.quitFromTray = async () => {
   try {
-    saveLastTrack();
-    listening.sample(media);
-    saveRoomStats();
-    await listening.flush();
+    await saveBeforeExit();
   } finally {
     await native.core.invoke('quit_player');
   }
@@ -3830,6 +3842,7 @@ function playEntry(entry, { resume = true, position = 0, previousInRoom = false 
     localStorage.setItem('album-plays', JSON.stringify(Object.fromEntries(albumPlays)));
   }
   active = track;
+  discordPlaybackRevision++;
   byId('room-mini-download').hidden = !track.roomUrl || hasRoomTrack(track);
   byId('room-local-sender').textContent = track.sender ? 'Транслирует ' + track.sender : '';
   historyPending = true;
@@ -4557,13 +4570,18 @@ function artistListeningLabel(group) {
 
 let statsPage = 'local';
 let statsView = 'tracks';
+let discordStatsView = 'tracks';
+const discordListening = setupDiscordListening(() => {
+  if (statsPage === 'discord' && byId('stats-dialog').open) renderStatsTable();
+});
 const statsSort = {
   local: { key: 'seconds', ascending: false },
   online: { key: 'seconds', ascending: false },
+  discord: { key: 'seconds', ascending: false },
 };
 const statsPageSize = () => Math.max(8, Math.floor((Math.min(680, innerHeight * .83) - 190) / 38));
 const statsTables = ['stats', 'stats-rare', 'stats-unplayed', 'stats-artists', 'stats-collections',
-  'stats-peers', 'stats-room-artists', 'stats-room-tracks'];
+  'stats-peers', 'stats-room-artists', 'stats-room-tracks', 'stats-discord'];
 const statsLimits = Object.fromEntries(statsTables.map(id => [id, statsPageSize()]));
 
 function setStatsMore(id, remaining) {
@@ -4653,7 +4671,31 @@ function renderOnlineStats() {
     node('td', 'stats-artist-cell', artist || '—'), node('td', 'stats-time-cell', statsDuration(seconds))));
 }
 
+function renderDiscordStats() {
+  const { millis, plays } = discordListening.summary();
+  const tracks = discordListening.rows('tracks');
+  const rows = (discordStatsView === 'tracks' ? tracks : discordListening.rows(discordStatsView)).sort(compareStats);
+  const byHost = discordStatsView === 'hosts';
+  byId('stats-discord-time').textContent = statsDuration(millis / 1000);
+  byId('stats-discord-plays').textContent = plays.toLocaleString('ru-RU');
+  byId('stats-discord-tracks').textContent = tracks.length.toLocaleString('ru-RU');
+  byId('stats-discord-empty').textContent = millis ? 'В этом разделе пока нет записей.' : 'Статистика появится после прослушивания через бота.';
+  byId('stats-discord-empty').hidden = Boolean(rows.length);
+  byId('stats-discord-table').hidden = !rows.length;
+  const limit = statsLimits['stats-discord'];
+  byId('stats-discord-rows').replaceChildren(...rows.slice(0, limit).map(item => {
+    const title = node('td', '', item.title);
+    if (item.album) title.append(node('small', 'discord-stats-album', item.album));
+    const artist = node('td', 'stats-artist-cell', item.artist || '—');
+    artist.hidden = byHost;
+    return statsRow(title, artist, node('td', 'stats-plays-cell', item.plays.toLocaleString('ru-RU')),
+      node('td', 'stats-time-cell', statsDuration(item.seconds)));
+  }));
+  setStatsMore('stats-discord', rows.length - limit);
+}
+
 const statsViewButtons = [...byId('stats-view-switch').children];
+const discordStatsViewButtons = [...byId('stats-discord-switch').children];
 const statsPageButtons = [...document.querySelectorAll('[data-stats-page]')];
 const statsSortButtons = [...document.querySelectorAll('[data-stats-sort]')];
 for (const control of statsSortButtons) control.dataset.label = control.textContent;
@@ -4666,9 +4708,12 @@ function compareStats(a, b) {
 }
 
 function renderStatsTable() {
-  const online = statsPage === 'online';
-  byId('stats-local-page').hidden = online;
-  byId('stats-online-page').hidden = !online;
+  for (const page of Object.keys(statsSort)) byId('stats-' + page + '-page').hidden = statsPage !== page;
+  if (statsPage === 'discord') {
+    byId('stats-discord-title-sort').dataset.label = { tracks: 'Трек', albums: 'Альбом', hosts: 'Ведущий' }[discordStatsView];
+    byId('stats-discord-artist-sort').parentElement.hidden = discordStatsView === 'hosts';
+    for (const control of discordStatsViewButtons) control.setAttribute('aria-pressed', String(control.dataset.discordStatsView === discordStatsView));
+  }
   for (const control of statsPageButtons) control.setAttribute('aria-pressed', String(control.dataset.statsPage === statsPage));
   const { key, ascending } = statsSort[statsPage];
   for (const control of statsSortButtons) {
@@ -4679,7 +4724,8 @@ function renderStatsTable() {
     if (active) control.parentElement.setAttribute('aria-sort', ascending ? 'ascending' : 'descending');
     else control.parentElement.removeAttribute('aria-sort');
   }
-  if (online) return renderOnlineStats();
+  if (statsPage === 'online') return renderOnlineStats();
+  if (statsPage === 'discord') return renderDiscordStats();
   const combined = combineLibraryReleases.checked;
   if (combined && statsView === 'eps') statsView = 'albums';
   for (const control of statsViewButtons) {
@@ -4758,6 +4804,17 @@ for (const control of statsViewButtons) {
       Object.assign(statsSort.local, { key: 'title', ascending: true });
     }
     statsLimits['stats-collections'] = statsPageSize();
+    renderStatsTable();
+  };
+}
+for (const control of discordStatsViewButtons) {
+  control.onclick = () => {
+    if (discordStatsView === control.dataset.discordStatsView) return;
+    discordStatsView = control.dataset.discordStatsView;
+    if (discordStatsView === 'hosts' && statsSort.discord.key === 'artist') {
+      Object.assign(statsSort.discord, { key: 'title', ascending: true });
+    }
+    statsLimits['stats-discord'] = statsPageSize();
     renderStatsTable();
   };
 }
@@ -5990,6 +6047,7 @@ window.addEventListener('beforeunload', () => {
   rememberPagePosition();
   persistPages();
 });
+setupUpdateCheck(native, saveBeforeExit);
 
 renderFolders();
 setupLibraryLayout();
@@ -6104,8 +6162,9 @@ listeningRoom = setupListeningRoom({
       } else {
         const anchor = proposal.previous ? queue.position + 1
           : queue.entries.findIndex((entry, index) => index > queue.position && String(entry.id) === proposal.before);
-        track = { title: proposal.title, artist: proposal.artist, primaryArtist: proposal.artist, album: 'Комната', path: 'room:' + proposal.id,
-          proposal: proposal.id, roomUrl, roomCover, sender: proposal.sender, extension: proposal.extension, video: proposal.video,
+        track = { title: proposal.title, artist: proposal.artist, primaryArtist: proposal.artist, album: proposal.album || 'Комната',
+          albumArtist: proposal.albumArtist, path: 'room:' + proposal.id, proposal: proposal.id, roomUrl, roomCover,
+          sender: proposal.sender, senderProfile: proposal.senderProfile, extension: proposal.extension, video: proposal.video,
           duration: proposal.duration, roomTransfer: proposal.transfer, roomFile: proposal.localMedia };
         roomQueueTracks.set(proposal.id, track);
         queue.insert([track], anchor < 0 ? undefined : anchor);
@@ -6166,11 +6225,12 @@ const roomMedia = byId('room-audio');
 discordVoice = setupDiscordVoice(native, {
   isGuest: listeningRoom.isGuest,
   roomInvite: listeningRoom.discordInvite,
+  listening: discordListening,
   notify,
   inviteTrack() {
     if (!active) return null;
     return {
-      title: active.title,
+      title: discordTrackTitle(active.title, labelFor(active)),
       artist: labelFor(active),
       position: Number.isFinite(media.currentTime) ? Math.max(0, media.currentTime) : 0,
       duration: Number.isFinite(media.duration) ? media.duration : Number(active.duration) || 0,
@@ -6183,9 +6243,20 @@ discordVoice = setupDiscordVoice(native, {
     if (!source || !queue.current) return null;
     const path = compatibilityPlayback?.path || source.roomFile || source.path;
     if (!path || (source.roomUrl && !source.roomFile && !compatibilityPlayback?.path)) return null;
+    const artist = labelFor(active);
+    const album = currentAlbum();
+    const sender = active.senderProfile && roomListeningState?.peerProfiles?.find(peer => peer.id === active.senderProfile)?.name;
     return {
-      current: String(queue.current.id),
+      current: String(discordPlaybackRevision),
       path,
+      track: {
+        title: discordTrackTitle(active.title, artist),
+        artist,
+        album: album?.title || (active.proposal && !active.albumArtist && active.album === 'Комната' ? '' : active.album) || '',
+        albumArtist: album?.artist || active.albumArtist || artist,
+        host: sender || active.sender || profileName.value.trim() || roomListeningState?.hostName || 'Ты',
+        hostId: active.sender ? active.senderProfile || '' : profileKey,
+      },
       position: Number.isFinite(media.currentTime) ? Math.max(0, media.currentTime) : 0,
       duration: Number.isFinite(media.duration) ? media.duration : Number(source.duration) || 0,
       playing: !media.paused && !media.ended,
@@ -6216,7 +6287,7 @@ updateDiscordPresence = setupDiscordPresence(native, () => {
     duration: Number.isFinite(element.duration) && element.duration > 0 ? element.duration : track.duration,
     cover: guest ? roomStatusTrack.cover : playingArtwork,
   };
-}, { roomInvite: listeningRoom.discordInvite, onRoomEvent: listeningRoom.handleDiscordEvent });
+}, { roomInvite: listeningRoom.discordInvite, isRoomHost: listeningRoom.isHost, onRoomEvent: listeningRoom.handleDiscordEvent });
 for (const element of [audio, video, roomMedia]) {
   for (const event of ['playing', 'pause', 'seeking', 'seeked', 'durationchange', 'waiting', 'canplay', 'ended', 'emptied']) {
     element.addEventListener(event, () => {
