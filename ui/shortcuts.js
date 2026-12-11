@@ -1,3 +1,4 @@
+import { preferences } from './profile-storage.js';
 import { pressFeedback } from './motion.js';
 
 const storageKey = 'player-shortcuts';
@@ -34,7 +35,7 @@ function windowsKey(code) {
   return standard[code];
 }
 
-export function setupShortcuts(actions) {
+export function setupShortcuts(actions, navigateRecap) {
   const byId = id => document.getElementById(id);
   const list = byId('shortcuts-dialog');
   const editor = byId('shortcut-editor');
@@ -43,7 +44,7 @@ export function setupShortcuts(actions) {
   const key = action => bindings[action.id] ?? action.default ?? '';
   let bindings;
   try {
-    bindings = JSON.parse(localStorage.getItem(storageKey)) || {};
+    bindings = JSON.parse(preferences.getItem(storageKey)) || {};
   } catch {
     bindings = {};
   }
@@ -52,6 +53,9 @@ export function setupShortcuts(actions) {
   let anchor;
   const rows = new Map();
   const blocksShortcuts = () => document.querySelector('dialog[open]:not(#cover-viewer)');
+  const recapDirection = action => ({
+    previous: -1, next: 1, 'page-back': -1, 'page-forward': 1,
+  })[action?.id];
 
   function syncPopupBindings() {
     const modifiers = ['Ctrl', 'Alt', 'Shift', 'Win'];
@@ -121,7 +125,7 @@ export function setupShortcuts(actions) {
       status.textContent = 'Уже назначено: ' + conflict.title;
     } else {
       bindings[selected.id] = value;
-      localStorage.setItem(storageKey, JSON.stringify(bindings));
+      preferences.setItem(storageKey, JSON.stringify(bindings));
       status.textContent = value && selected.id === 'status-popup'
         ? 'Сохранено. Бинд работает и в других окнах Windows.' : 'Сохранено';
     }
@@ -206,8 +210,18 @@ export function setupShortcuts(actions) {
       }
       return;
     }
-    if (event.defaultPrevented || blocksShortcuts() || event.target.closest('.album-context')) return;
-    const action = actions.find(item => key(item) && key(item) === fromEvent(event));
+    if (event.defaultPrevented || event.target.closest('.album-context')) return;
+    const binding = fromEvent(event);
+    const action = actions.find(item => key(item) && key(item) === binding);
+    const dialog = blocksShortcuts();
+    if (dialog) {
+      const direction = recapDirection(action);
+      if (dialog.id !== 'recap-dialog' || !direction) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) navigateRecap(direction);
+      return;
+    }
     if (!action || (event.target.closest('textarea, select, input, [contenteditable]') && !(action.id === 'search' && (event.ctrlKey || event.altKey)))) return;
     event.preventDefault();
     if (!event.repeat || action.repeat) runShortcut(action);
@@ -216,8 +230,12 @@ export function setupShortcuts(actions) {
   function mouseAction(event) {
     const binding = fromEvent(event, 'Mouse ' + (event.button === 1 ? 3 : event.button + 1));
     if (editor.open && recording) return () => save(binding);
-    if (blocksShortcuts()) return;
     const action = actions.find(action => key(action) === binding);
+    const dialog = blocksShortcuts();
+    if (dialog) {
+      const direction = recapDirection(action);
+      return dialog.id === 'recap-dialog' && direction ? () => navigateRecap(direction) : undefined;
+    }
     return action && (() => runShortcut(action));
   }
 

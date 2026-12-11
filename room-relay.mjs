@@ -46,6 +46,8 @@ function addRoomEvent(room, kind, sender, title = '') {
 const nickname = (value, fallback) => String(value || '').replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 32) || fallback;
 const participantId = secret => typeof secret === 'string' && /^[a-f0-9-]{36}$/i.test(secret)
   ? createHash('sha256').update(secret).digest('base64url') : null;
+const discordId = id => typeof id === 'string' && /^\d{17,20}$/.test(id);
+const discordVoiceProof = (code, id) => createHash('sha256').update(code + ':' + id).digest('hex');
 const thumbnail = data => typeof data === 'string' && data.length <= 24000
   && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(data) ? data : null;
 
@@ -76,10 +78,10 @@ function publicState(room, host = false, guestKey) {
   const now = Date.now();
   return {
     tracks: [...tracks.values()].map(track => {
-      const { id, title, artist, duration, mime, cover, thumb, video, sender, extension, proposal } = track;
+      const { id, title, artist, album, albumArtist, duration, mime, cover, thumb, video, sender, extension, proposal } = track;
       const upload = proposals.get(proposal);
       const uploadedCover = upload?.cover && upload.cover.received === upload.cover.size;
-      return { id, title, artist, duration, video, sender, extension, proposal, transfer: transferState(upload), coverOriginal: Boolean(uploadedCover),
+      return { id, title, artist, album, albumArtist, duration, video, sender, extension, proposal, transfer: transferState(upload), coverOriginal: Boolean(uploadedCover),
         playable: Boolean(mime) && (!upload || upload.state === 'ready'), cover: Boolean(cover || uploadedCover || thumb) };
     }),
     queueEvents: room.queueEvents,
@@ -89,6 +91,13 @@ function publicState(room, host = false, guestKey) {
     supportsSharedSeek: true,
     supportsSharedSkip: true,
     discordBroadcast: Boolean(room.discordBroadcast),
+    ...(!host && room.discordOutput && {
+      discordOutput: {
+        botId: room.discordOutput.botId,
+        channelId: room.discordOutput.channelId,
+        listening: playback.playing && room.discordOutput.listeners.has(guests.get(guestKey)?.discordProof),
+      },
+    }),
     playbackPresence: [
       { name: room.hostName, self: host, state: !playback.current ? 'idle'
         : readiness && !readiness.host ? 'loading' : playback.playing ? 'playing' : 'ready' },
@@ -101,9 +110,10 @@ function publicState(room, host = false, guestKey) {
     ],
     peers: [...(host ? [] : [room.hostName]), ...[...guests].filter(([key, guest]) => key !== guestKey && guest.listening === playback.current).map(([, guest]) => guest.name)],
     peerProfiles: [
-      ...(host ? [] : [{ id: room.hostProfile, name: room.hostName, listening: playback.playing }]),
+      ...(host ? [] : [{ id: room.hostProfile, name: room.hostName, listening: playback.playing, recap: room.recap }]),
       ...[...guests].filter(([key]) => key !== guestKey).map(([, guest]) => ({
         id: guest.profile, name: guest.name, listening: Boolean(playback.current && guest.listening === playback.current),
+        recap: guest.recap,
       })),
     ],
     ...playback, members: 1 + guests.size, capacity, now,
@@ -317,9 +327,20 @@ const server = createServer(async (req, res) => {
         guest.buffering = url.searchParams.get('buffering');
         guest.loaded = url.searchParams.get('loaded');
         guest.failed = url.searchParams.get('failed');
+        const proof = url.searchParams.get('discord');
+        guest.discordProof = /^[\da-f]{64}$/.test(proof || '') ? proof : null;
       }
     }
     if (!action && req.method === 'GET') return reply(200, publicState(room, isHost, key));
+    if (action === 'recap' && post) {
+      const { year, minutes } = await readManifest(req);
+      const participant = isHost ? room : room.guests.get(key);
+      if (rooms.get(code) !== room || !participant) return reply(404, {});
+      if (!Number.isInteger(year) || year < 2026 || year > 9999
+        || !Number.isSafeInteger(minutes) || minutes < 0 || minutes > 10000000) return reply(400, {});
+      participant.recap = { year, minutes };
+      return reply(200, {});
+    }
     if (action === 'ready' && post && !isHost) {
       if (!room.readiness || room.playback.current !== id || room.readiness.cycle !== url.searchParams.get('cycle')) return reply(409, {});
       room.readiness.guests.add(key);
@@ -526,8 +547,8 @@ const server = createServer(async (req, res) => {
         if (!track || !/^\d+$/.test(track.id)) continue;
         const proposal = room.proposals.get(track.proposal);
         if (proposal?.approved) {
-          const { title, artist, sender, extension, mime, video, duration, thumb } = proposal;
-          tracks.set(track.id, { id: track.id, proposal: proposal.id, title, artist, sender, extension, mime, video, duration, thumb });
+          const { title, artist, album, albumArtist, sender, extension, mime, video, duration, thumb } = proposal;
+          tracks.set(track.id, { id: track.id, proposal: proposal.id, title, artist, album, albumArtist, sender, extension, mime, video, duration, thumb });
           included.add(proposal.id);
           proposal.synced = true;
           continue;
@@ -536,6 +557,8 @@ const server = createServer(async (req, res) => {
         const { id, path } = track;
         const coverMime = typeof track.cover === 'string' && isAbsolute(track.cover) && imageFormats.get(extname(track.cover).toLowerCase());
         tracks.set(id, { id, path, sender: room.hostName, extension: extname(path).toLowerCase(), thumb: thumbnail(track.thumb), title: String(track.title || 'Трек').slice(0, 200), artist: String(track.artist || '').slice(0, 150),
+          album: typeof track.album === 'string' ? track.album.slice(0, 150) : '',
+          albumArtist: typeof track.albumArtist === 'string' ? track.albumArtist.slice(0, 150) : '',
           duration: Number.isFinite(track.duration) ? Math.max(0, track.duration) : 0, mime: formats.get(extname(path).toLowerCase()), video: track.video === true,
           cover: coverMime ? { path: track.cover, mime: coverMime } : null });
       }
@@ -577,6 +600,12 @@ const server = createServer(async (req, res) => {
       at: Date.now(),
     };
     room.discordBroadcast = value.discordBroadcast === true;
+    const output = value.discordOutput;
+    room.discordOutput = room.discordBroadcast && discordId(output?.botId) && discordId(output.channelId) ? {
+      botId: output.botId, channelId: output.channelId,
+      listeners: new Set(room.playback.playing && output.track === current && Array.isArray(output.listeners)
+        ? output.listeners.filter(discordId).map(id => discordVoiceProof(code, id)) : []),
+    } : null;
     return reply(200, publicState(room, true));
   } catch {
     if (!res.headersSent && !res.destroyed) reply(400, { error: 'Не удалось обработать запрос комнаты.' });

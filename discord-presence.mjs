@@ -3,6 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { createConnection } from 'node:net';
 import { createInterface } from 'node:readline';
+import { setupLocalVolume } from './discord-local-volume.mjs';
 
 const [clientId, playerPid, cloudflared] = process.argv.slice(2);
 const pid = Number(playerPid);
@@ -35,6 +36,7 @@ let refusedRoom;
 let confirmedInvite;
 const joinRequests = new Map();
 const replies = new Set();
+const voiceRequests = new Map();
 const inviteCode = /^[a-z0-9-]{1,63}\.[A-Za-z0-9_-]{24}$/;
 let artwork;
 let publishedCover;
@@ -43,6 +45,19 @@ let publishedInviteType;
 let tunnel;
 let waitForCover = 0;
 let phase;
+
+const localVolume = setupLocalVolume(clientId, (cmd, args, timeout = 4000) => {
+  if (!ready || !socket?.writable) return Promise.reject(Error('Discord отключён.'));
+  return new Promise((resolve, reject) => {
+    const nonce = String(++sequence);
+    const deadline = setTimeout(() => {
+      voiceRequests.delete(nonce);
+      reject(Error('Discord не ответил.'));
+    }, timeout);
+    voiceRequests.set(nonce, { resolve, reject, deadline });
+    socket.write(frame(1, { cmd, args, nonce }));
+  });
+}, value => roomEvent('voice-volume', value), value => roomEvent('voice-credential', { value }));
 
 function status(value) {
   if (closed || phase === value) return;
@@ -229,7 +244,10 @@ function connect(index = 0) {
         ready = true;
         pipe.setTimeout(0);
         const userId = payload.data?.user?.id;
-        if (typeof userId === 'string' && /^\d{17,20}$/.test(userId)) roomEvent('account', { userId });
+        if (typeof userId === 'string' && /^\d{17,20}$/.test(userId)) {
+          roomEvent('account', { userId });
+          localVolume.ready(userId);
+        }
         for (const evt of ['ACTIVITY_JOIN', 'ACTIVITY_JOIN_REQUEST']) {
           pipe.write(frame(1, { cmd: 'SUBSCRIBE', evt, nonce: String(++sequence) }));
         }
@@ -245,6 +263,12 @@ function connect(index = 0) {
         if (joinRequests.has(user.id) || joinRequests.size >= 24) continue;
         joinRequests.set(user.id, Date.now() + 30000);
         roomEvent('request', { userId: user.id, name: String(user.global_name || user.username || 'Участник Discord').slice(0, 64) });
+      } else if (voiceRequests.has(payload?.nonce)) {
+        const request = voiceRequests.get(payload.nonce);
+        voiceRequests.delete(payload.nonce);
+        clearTimeout(request.deadline);
+        if (payload.evt === 'ERROR') request.reject(Error('Discord отклонил запрос.'));
+        else request.resolve(payload.data);
       } else if (replies.delete(payload?.nonce)) {
         if (payload.evt === 'ERROR') roomEvent('reply-error');
       } else if (ready && payload?.evt === 'ERROR' && payload.nonce === lastActivityNonce) {
@@ -274,6 +298,12 @@ function connect(index = 0) {
   pipe.once('close', () => {
     const previouslyReady = ready;
     ready = rejected = false;
+    localVolume.disconnect();
+    for (const request of voiceRequests.values()) {
+      clearTimeout(request.deadline);
+      request.reject(Error('Discord отключён.'));
+    }
+    voiceRequests.clear();
     joinRequests.clear();
     replies.clear();
     refusedRoom = undefined;
@@ -293,6 +323,8 @@ input.on('line', line => {
   let value;
   try { value = JSON.parse(line); } catch { return; }
   if (value?.reply) { replyJoin(value.reply); return; }
+  if (value?.voiceVolume) { localVolume.command(value.voiceVolume); return; }
+  if (value?.voiceCredential) { localVolume.restore(value.voiceCredential); return; }
   visible = value?.visible === true;
   hosting = visible && value?.hosting === true;
   artistStatus = value?.artistStatus === true;

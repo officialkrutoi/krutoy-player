@@ -1,8 +1,9 @@
+import { preferences } from './profile-storage.js';
 import { createLibrarySearch } from './search.js';
 
 const key = 'player-diagnostics-v1';
 let items;
-try { items = JSON.parse(localStorage.getItem(key)); } catch {}
+try { items = JSON.parse(preferences.getItem(key)); } catch {}
 if (!Array.isArray(items)) items = [];
 const log = document.getElementById('settings-log');
 
@@ -23,7 +24,7 @@ export function report(level, ...values) {
   if (items.at(-1)?.message === message) return;
   items.push({ at: new Date().toLocaleString(), level, message });
   items = items.slice(-150);
-  try { localStorage.setItem(key, JSON.stringify(items)); } catch {}
+  try { preferences.setItem(key, JSON.stringify(items)); } catch {}
   render();
 }
 
@@ -73,7 +74,7 @@ document.getElementById('settings-log-copy').onclick = () => {
 };
 document.getElementById('settings-log-clear').onclick = () => {
   items = [];
-  localStorage.removeItem(key);
+  preferences.removeItem(key);
   render();
 };
 render();

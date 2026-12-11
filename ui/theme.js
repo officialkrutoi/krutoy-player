@@ -1,3 +1,4 @@
+import { preferences } from './profile-storage.js';
 const defaults = { background: '#101010', panel: '#181818', accent: '#f2f2f2' };
 const light = { background: '#f2f2f2', panel: '#ffffff', accent: '#282828' };
 const key = 'player-theme';
@@ -11,7 +12,7 @@ let accentRevision = 0;
 function readTheme() {
   const firstRun = () => ({ mode: 'player', colors: { ...player } });
   try {
-    const saved = JSON.parse(localStorage.getItem(key));
+    const saved = JSON.parse(preferences.getItem(key));
     if (!saved) return firstRun();
     const legacyDefault = !saved.paletteVersion && saved.mode === 'custom' && Object.keys(player).every(role => saved.colors?.[role] === player[role]);
     const mode = legacyDefault ? 'player' : ['light', 'custom', 'player', 'player-light'].includes(saved.mode) ? saved.mode : 'dark';
@@ -31,14 +32,14 @@ function foreground(hex) {
 }
 
 function applyTheme(theme, trackChange = false) {
-  const currentAccent = localStorage.getItem(trackAccentKey);
+  const currentAccent = preferences.getItem(trackAccentKey);
   const dynamic = theme.mode === 'player' || theme.mode === 'player-light';
   const base = theme.mode === 'player-light' ? playerLight : player;
   const colors = dynamic ? { ...base, accent: dynamicAccent(currentAccent, theme.mode === 'player-light') }
     : theme.mode === 'light' ? light : theme.mode === 'custom' ? theme.colors : defaults;
   const root = document.documentElement;
   const animateAccent = dynamic && trackChange && root.dataset.theme === theme.mode
-    && localStorage.getItem(motionKey) !== 'false' && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    && preferences.getItem(motionKey) !== 'false' && !matchMedia('(prefers-reduced-motion: reduce)').matches;
   root.toggleAttribute('data-track-accent-motion', animateAccent);
   root.dataset.theme = theme.mode;
   root.style.colorScheme = foreground(colors.panel) === '#ffffff' ? 'dark' : 'light';
@@ -106,8 +107,8 @@ export function coverAccent(pixels, width, height) {
 export function setTrackAccent(cover) {
   const revision = ++accentRevision;
   const set = accent => {
-    if (revision !== accentRevision || localStorage.getItem(trackAccentKey) === accent) return;
-    localStorage.setItem(trackAccentKey, accent);
+    if (revision !== accentRevision || preferences.getItem(trackAccentKey) === accent) return;
+    preferences.setItem(trackAccentKey, accent);
     if (theme.mode === 'player' || theme.mode === 'player-light') applyTheme(theme, true);
   };
   if (!cover) return set('');
@@ -144,13 +145,13 @@ window.addEventListener('storage', event => {
 const mode = document.getElementById('theme-mode');
 if (mode) {
   const custom = document.getElementById('theme-custom');
-  const save = () => localStorage.setItem(key, JSON.stringify({ ...theme, paletteVersion: 2 }));
+  const save = () => preferences.setItem(key, JSON.stringify({ ...theme, paletteVersion: 2 }));
   const presetKey = 'player-theme-presets';
   const picker = document.getElementById('theme-presets');
   const nameInput = document.getElementById('theme-preset-name');
   let presets = new Map();
   try {
-    const saved = JSON.parse(localStorage.getItem(presetKey));
+    const saved = JSON.parse(preferences.getItem(presetKey));
     if (Array.isArray(saved)) presets = new Map(saved.filter(([name]) => name !== 'Крутой Player'));
   } catch {}
   function renderPresets(selected = '') {
@@ -176,7 +177,7 @@ if (mode) {
     const name = nameInput.value.trim();
     if (!name) { nameInput.focus(); return; }
     presets.set(name, { ...theme.colors });
-    localStorage.setItem(presetKey, JSON.stringify([...presets]));
+    preferences.setItem(presetKey, JSON.stringify([...presets]));
     renderPresets(name);
   };
   const selectedPreset = theme.mode === 'custom' && [...presets].find(([, colors]) =>

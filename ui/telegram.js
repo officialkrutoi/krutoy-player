@@ -1,3 +1,4 @@
+import { preferences } from './profile-storage.js';
 const ownerKey = 'telegram-remote-owner';
 const panel = [
   [['⏮', 'previous'], ['⏯', 'play'], ['⏭', 'next']],
@@ -21,7 +22,7 @@ export function setupTelegram(native, player) {
 
   const api = (method, body = {}) => native.core.invoke('telegram_request', { method, body });
   const saveToken = token => native.core.invoke('telegram_token', { token });
-  let owner = localStorage.getItem(ownerKey);
+  let owner = preferences.getItem(ownerKey);
   let pairing;
   let generation = 0;
   let polling = Promise.resolve();
@@ -42,7 +43,7 @@ export function setupTelegram(native, player) {
     if (!owner && !callback && pairing?.until >= Date.now() && start?.[1] === pairing.code) {
       owner = sender;
       pairing = null;
-      localStorage.setItem(ownerKey, owner);
+      preferences.setItem(ownerKey, owner);
       status.textContent = 'Пульт @' + bot + ' подключён.';
     }
     if (sender !== owner || generation !== current) return;
@@ -111,7 +112,7 @@ export function setupTelegram(native, player) {
       }
       if (value) {
         owner = null;
-        localStorage.removeItem(ownerKey);
+        preferences.removeItem(ownerKey);
       }
       pairing = null;
       token.value = '';
@@ -127,7 +128,7 @@ export function setupTelegram(native, player) {
     connect.disabled = disconnect.disabled = true;
     generation++;
     owner = pairing = null;
-    localStorage.removeItem(ownerKey);
+    preferences.removeItem(ownerKey);
     try {
       await saveToken('');
       status.textContent = 'Пульт отключён.';

@@ -1,15 +1,16 @@
+import { preferences } from './profile-storage.js';
 const preference = 'discord-listening-stats';
 const fold = value => String(value || '').normalize('NFKC').trim().toLowerCase();
 const trackKey = ({ title, artist, album }) => JSON.stringify([fold(title), fold(artist), fold(album)]);
 const hostKey = ({ hostId, host }) => hostId ? 'id:' + hostId : 'name:' + fold(host);
 const recordKey = track => JSON.stringify([trackKey(track), hostKey(track)]);
 
-export function setupDiscordListening(refresh) {
+export function setupDiscordListening(refresh, observe) {
   const records = new Map();
   let saveTimer;
   let changed = false;
   try {
-    const saved = JSON.parse(localStorage.getItem(preference));
+    const saved = JSON.parse(preferences.getItem(preference));
     for (const entry of Array.isArray(saved) ? saved : []) {
       if (entry?.track?.title && Number.isSafeInteger(entry.millis) && entry.millis > 0) {
         records.set(recordKey(entry.track), entry);
@@ -24,7 +25,7 @@ export function setupDiscordListening(refresh) {
     saveTimer = undefined;
     if (!changed) return;
     try {
-      localStorage.setItem(preference, JSON.stringify([...records.values()]));
+      preferences.setItem(preference, JSON.stringify([...records.values()]));
       changed = false;
     } catch (error) {
       console.warn('Статистика Discord:', error);
@@ -41,6 +42,7 @@ export function setupDiscordListening(refresh) {
     });
     changed = true;
     saveTimer ??= setTimeout(flush, 4000);
+    observe?.(track, millis / 1000, plays);
     refresh();
   }
 

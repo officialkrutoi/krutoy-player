@@ -1,3 +1,4 @@
+import { preferences } from './profile-storage.js';
 const playerApplicationId = '1578518058916511756';
 
 export function discordTrackTitle(title, artist) {
@@ -53,10 +54,10 @@ export function setupDiscordPresence(native, playback, { roomInvite, isRoomHost,
     rejected: 'Discord отклонил статус. Проверь Application ID и настройки активности.',
     'cover-unavailable': 'Discord подключён. Временная ссылка на обложку сейчас недоступна.',
   };
-  enabled.checked = localStorage.getItem('discord-presence-enabled') !== 'false';
-  appId.value = localStorage.getItem('discord-application-id') || playerApplicationId;
-  shareArtwork.checked = localStorage.getItem('discord-share-artwork') !== 'false';
-  statusText.value = localStorage.getItem(statusText.id) === 'artist' ? 'artist' : 'player';
+  enabled.checked = preferences.getItem('discord-presence-enabled') !== 'false';
+  appId.value = preferences.getItem('discord-application-id') || playerApplicationId;
+  shareArtwork.checked = preferences.getItem('discord-share-artwork') !== 'false';
+  statusText.value = preferences.getItem(statusText.id) === 'artist' ? 'artist' : 'player';
   if (!native) {
     enabled.disabled = appId.disabled = shareArtwork.disabled = statusText.disabled = true;
     status.textContent = 'Доступно в приложении для Windows.';
@@ -156,8 +157,8 @@ export function setupDiscordPresence(native, playback, { roomInvite, isRoomHost,
 
   function configure() {
     const id = appId.value.trim();
-    localStorage.setItem('discord-application-id', id);
-    localStorage.setItem('discord-presence-enabled', String(enabled.checked));
+    preferences.setItem('discord-application-id', id);
+    preferences.setItem('discord-presence-enabled', String(enabled.checked));
     const next = /^\d{17,20}$/.test(id) ? id : playerApplicationId;
     const wasVisible = last?.visible;
     if (next !== clientId) connectionPhase = undefined;
@@ -170,11 +171,11 @@ export function setupDiscordPresence(native, playback, { roomInvite, isRoomHost,
   enabled.addEventListener('change', configure);
   appId.addEventListener('change', configure);
   statusText.addEventListener('change', () => {
-    localStorage.setItem(statusText.id, statusText.value);
+    preferences.setItem(statusText.id, statusText.value);
     update();
   });
   shareArtwork.addEventListener('change', () => {
-    localStorage.setItem('discord-share-artwork', String(shareArtwork.checked));
+    preferences.setItem('discord-share-artwork', String(shareArtwork.checked));
     update();
   });
   configure();

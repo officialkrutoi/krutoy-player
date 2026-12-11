@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Крутой Player</title>
   <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./recap.css">
+  <link rel="stylesheet" href="./listening-journal.css">
   <script src="./disable-webview-menu.js" defer></script>
   <script type="module" src="./main.js"></script>
 </head>
@@ -22,13 +24,14 @@
     </div>
     <div class="top-actions">
       <details id="room-presence" class="room-presence" hidden>
-        <summary class="shortcut-key" id="room-presence-summary">Играет · 0/0</summary>
+        <summary class="shortcut-key" id="room-presence-summary" aria-controls="room-presence-list">Играет · 0/0</summary>
         <ul id="room-presence-list" aria-label="Воспроизведение у участников"></ul>
       </details>
       <button id="discord-voice-toggle" class="shortcut-key" type="button" aria-pressed="false" aria-label="Транслировать в Discord">
         <span data-icon="broadcast"></span><span id="discord-voice-label">Транслировать в Discord</span>
       </button>
       <button id="room-open" class="shortcut-key" type="button">Слушать вместе</button>
+      <button id="open-recap" class="shortcut-key recap-launch" type="button" hidden>Рекап</button>
       <button class="icon-button" id="open-stats" type="button" title="Статистика" aria-label="Статистика" data-icon="stats"></button>
       <button class="icon-button" id="open-settings" type="button" title="Настройки" aria-label="Настройки" data-icon="settings"></button>
     </div>
@@ -224,12 +227,45 @@
   <dialog id="cover-viewer" aria-label="Обложка">
     <div id="cover-surface"><img id="cover-preview" alt=""></div>
   </dialog>
+  <dialog id="recap-dialog" aria-labelledby="recap-heading">
+    <div class="recap-shell">
+      <img class="recap-background" id="recap-background" alt="" hidden>
+      <video id="recap-audio" preload="metadata" playsinline aria-hidden="true" hidden></video>
+      <video id="recap-picture" preload="metadata" playsinline muted aria-hidden="true" hidden></video>
+      <header class="recap-header">
+        <div class="recap-progress" id="recap-progress" aria-label="Ход просмотра"></div>
+        <div class="recap-header-row">
+          <strong id="recap-year"></strong>
+          <button class="icon-button" id="recap-close" type="button" aria-label="Закрыть рекап" data-icon="close" autofocus></button>
+        </div>
+      </header>
+      <div class="recap-content" id="recap-content" aria-live="polite"></div>
+      <footer class="recap-footer">
+        <div class="recap-soundtrack" id="recap-soundtrack" data-available="false">
+          <img id="recap-song-cover" alt="" hidden>
+          <div class="recap-song">
+            <strong id="recap-song-title"></strong>
+            <small id="recap-song-artist"></small>
+          </div>
+          <button class="icon-button" id="recap-sound" type="button" aria-label="Звук истории" aria-pressed="true" data-icon="volume"></button>
+        </div>
+        <nav class="recap-navigation" aria-label="Слайды рекапа">
+          <button type="button" class="icon-button" id="recap-previous" aria-label="Предыдущий слайд" data-icon="back"></button>
+          <button type="button" class="icon-button" id="recap-pause" aria-label="Приостановить историю" aria-pressed="false">
+            <span data-icon="pause"></span><span data-icon="play" hidden></span>
+          </button>
+          <button type="button" class="icon-button" id="recap-next" aria-label="Следующий слайд" data-icon="forward"></button>
+        </nav>
+      </footer>
+    </div>
+  </dialog>
   <dialog id="stats-dialog" aria-labelledby="stats-title">
     <form class="settings-head" method="dialog"><h2 id="stats-title">Статистика прослушивания</h2><button class="icon-button" aria-label="Закрыть статистику" data-icon="close"></button></form>
     <nav class="stats-pages" aria-label="Страницы статистики">
       <button type="button" data-stats-page="local" aria-pressed="true" aria-controls="stats-local-page">Локальная</button>
       <button type="button" data-stats-page="online" aria-pressed="false" aria-controls="stats-online-page">Слушали вместе</button>
       <button type="button" data-stats-page="discord" aria-pressed="false" aria-controls="stats-discord-page">Discord-бот</button>
+      <button type="button" data-stats-page="developer" aria-pressed="false" aria-controls="stats-developer-page">Для разработчика</button>
     </nav>
     <div id="stats-page-scroll">
       <div id="stats-local-page">
@@ -361,6 +397,51 @@
         </table>
         <button id="stats-discord-more" class="more-button" type="button" hidden></button>
       </div>
+      <section id="stats-developer-page" aria-label="Журнал прослушивания" hidden>
+        <div class="journal-controls">
+          <label>Период
+            <select id="journal-period">
+              <option value="7">7 дней</option>
+              <option value="30" selected>30 дней</option>
+              <option value="90">90 дней</option>
+              <option value="all">Всё время</option>
+              <option value="date">Конкретный день</option>
+            </select>
+          </label>
+          <label hidden>Дата<input type="date" id="journal-day"></label>
+          <label>День недели<select id="journal-weekday"></select></label>
+          <label class="journal-current-activity">Занятие сейчас<select id="journal-mark"></select></label>
+        </div>
+        <div class="journal-controls journal-filters">
+          <select id="journal-genre" aria-label="Жанр в журнале"><option value="">Все жанры</option></select>
+          <select id="journal-mood" aria-label="Настроение в журнале"><option value="">Все настроения</option></select>
+          <select id="journal-activity" aria-label="Занятие в журнале"></select>
+        </div>
+        <section class="journal-clock" aria-labelledby="journal-clock-title">
+          <div class="journal-clock-head">
+            <h3 id="journal-clock-title">Часы прослушивания</h3>
+            <button type="button" id="journal-clear-hour" class="journal-hour-reset" disabled>Все часы</button>
+          </div>
+          <div id="journal-hours" role="group" aria-label="Отфильтровать по часу"></div>
+          <div class="journal-axis" aria-hidden="true"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>23:00</span></div>
+        </section>
+        <dl class="stats-summary journal-summary">
+          <div><dt>Время</dt><dd id="journal-time">—</dd></div>
+          <div><dt>Сессии</dt><dd id="journal-total-sessions">—</dd></div>
+          <div><dt>Разные треки</dt><dd id="journal-total-tracks">—</dd></div>
+          <div><dt>Альбомы</dt><dd id="journal-total-albums">—</dd></div>
+        </dl>
+        <p id="journal-insight" hidden></p>
+        <p id="journal-note" role="status">Загружаю журнал…</p>
+        <div id="journal-views" class="library-switch" role="group" aria-label="Отчёты журнала">
+          <button type="button" data-journal-view="tracks" aria-pressed="true">Треки</button>
+          <button type="button" data-journal-view="albums" aria-pressed="false">Альбомы</button>
+          <button type="button" data-journal-view="sessions" aria-pressed="false">Сессии</button>
+        </div>
+        <div id="journal-results"></div>
+        <button type="button" id="journal-more" class="more-button" hidden>Показать ещё</button>
+        <p class="journal-footnote">Дни и часы учитываются с этого обновления. Пауза между прослушиваниями от 30 минут начинает новую сессию.</p>
+      </section>
     </div>
   </dialog>
   <dialog id="playlist-dialog" aria-labelledby="playlist-dialog-title">
@@ -377,10 +458,11 @@
   <div id="drop-zone" class="drop-zone" popover="manual"><span data-icon="folder"></span><span id="drop-zone-label"></span></div>
   <dialog id="tags-dialog" aria-labelledby="tags-title">
     <form id="tags-form" method="dialog">
-      <h2 id="tags-title">Теги и настроение</h2>
+      <h2 id="tags-title">Жанр и настроение</h2>
       <p id="tags-track"></p>
+      <label>Жанр<input id="track-genre" list="known-track-genres" maxlength="120"><datalist id="known-track-genres"></datalist></label>
       <label>Мои теги<input id="track-tags" maxlength="180" placeholder="Например: дорога, любимое"></label>
-      <label>Настроение<input id="track-mood" maxlength="60" placeholder="Например: спокойное"></label>
+      <label>Настроение<input id="track-mood" list="known-track-moods" maxlength="120"><datalist id="known-track-moods"></datalist></label>
       <div class="dialog-actions">
         <button type="submit" value="cancel">Отмена</button>
         <button class="accent-button" type="submit" value="save">Сохранить</button>
@@ -398,43 +480,25 @@
         <input id="settings-search" type="search" aria-label="Поиск по настройкам" placeholder="Поиск по настройкам" autocomplete="off">
       </div>
       <p id="settings-no-results" hidden>Настройки не найдены.</p>
-      <details class="settings-section"><summary>Уведомления комнат</summary><div class="settings-section-content">
-        <label class="settings-toggle"><input type="checkbox" data-room-notify="queue" checked> Изменения очереди</label>
-        <label class="settings-toggle"><input type="checkbox" data-room-notify="playback" checked> Пауза и запуск</label>
-        <label class="settings-toggle"><input type="checkbox" data-room-notify="members" checked> Вход и выход участников</label>
-      </div></details>
       <details class="settings-section"><summary>Профиль</summary><div class="settings-section-content">
-        <label>Ник в комнатах<input id="room-profile-name" maxlength="32" autocomplete="off"></label>
-        <div>Загрузки из комнат <span id="room-download-directory"></span></div>
-        <div class="settings-actions"><button class="shortcut-key" type="button" id="choose-room-download-directory">Выбрать папку</button></div>
+        <label>Ник в комнатах<input id="room-profile-name" maxlength="32" autocomplete="nickname"></label>
+        <button class="profile-folder" type="button" id="choose-room-download-directory" title="Выбрать папку для загрузок">
+          <span data-icon="folder"></span><span class="list-text"><strong>Загрузки из комнат</strong><small id="room-download-directory"></small></span>
+        </button>
       </div></details>
-      <label class="settings-section settings-toggle"><input id="artist-credits-fix" type="checkbox" checked> Фикс библиотеки</label>
-      <label class="settings-section settings-toggle"><input id="prefer-best-duplicate" type="checkbox"> Показывать лучшую копию трека</label>
       <details class="settings-section"><summary>Внешний вид</summary><div class="settings-section-content">
-        <label class="settings-toggle"><input id="interface-motion" type="checkbox" checked> Анимации интерфейса</label>
-        <details class="motion-settings"><summary>Настроить анимации</summary>
-        <div class="motion-options">
-          <label class="settings-toggle"><input data-motion-setting="Menus" type="checkbox" checked> Меню и полноэкранные обложки</label>
-          <label class="settings-toggle"><input data-motion-setting="Buttons" type="checkbox" checked> Нажатия кнопок</label>
-          <label class="settings-toggle"><input data-motion-setting="Sorting" type="checkbox" checked> Сортировки</label>
-          <label class="settings-toggle"><input data-motion-setting="Drag" type="checkbox" checked> Перетаскивание и перестановка панелей</label>
-          <label class="settings-toggle"><input data-motion-setting="Pages" type="checkbox" checked> Переходы между страницами</label>
-          <label class="settings-toggle"><input data-motion-setting="Library" type="checkbox" checked> Медиатека</label>
-          <label class="settings-toggle"><input data-motion-setting="AlbumHover" type="checkbox" checked> Масштаб обложек при наведении</label>
-          <label class="settings-toggle"><input data-motion-setting="Artists" type="checkbox" checked> Каталог исполнителей</label>
-          <label class="settings-toggle"><input data-motion-setting="Panels" type="checkbox" checked> Очередь и размеры панелей</label>
-        </div></details>
-        <label class="settings-toggle"><input id="hover-panels" type="checkbox"> Расширять медиатеку и очередь при наведении</label>
-        <label class="settings-toggle"><input id="floating-panels" type="checkbox"> Показывать управление панелями</label>
+        <label class="settings-toggle"><input id="interface-motion" type="checkbox" checked> Анимации</label>
+        <label class="settings-toggle"><input id="hover-panels" type="checkbox"> Расширять медиатеку при наведении</label>
+        <label class="settings-toggle"><input id="floating-panels" type="checkbox"> Управление панелями</label>
         <label class="settings-toggle" id="status-popup-setting" title="Правый клик — назначить бинд">
-          <input id="status-popup-enabled" type="checkbox" checked> Показывать статус-бар при смене трека
+          <input id="status-popup-enabled" type="checkbox" checked> Статус-бар при смене трека
         </label>
         <label class="settings-toggle">
-          <input id="close-to-tray" type="checkbox" checked> Сворачивать в трей при закрытии
+          <input id="close-to-tray" type="checkbox" checked> Сворачивать в трей
         </label>
         <label class="theme-mode">Тема
           <select id="theme-mode">
-              <option value="player">Крутой Player</option>
+            <option value="player">Крутой Player</option>
             <option value="player-light">Крутой Player — светлая</option>
             <option value="dark">Тёмная</option>
             <option value="light">Светлая</option>
@@ -442,9 +506,9 @@
           </select>
         </label>
         <div id="theme-custom" class="theme-custom" hidden>
-          <label>Основной цвет<input type="color" id="theme-background" value="#0a0b0b"></label>
-          <label>Вторичный цвет<input type="color" id="theme-panel" value="#141615"></label>
-          <label>Акцентный цвет<input type="color" id="theme-accent" value="#c9f47b"></label>
+          <label>Фон<input type="color" id="theme-background" value="#0a0b0b"></label>
+          <label>Панели<input type="color" id="theme-panel" value="#141615"></label>
+          <label>Акцент<input type="color" id="theme-accent" value="#c9f47b"></label>
           <label>Сохранённые пресеты<select id="theme-presets" aria-label="Сохранённые пресеты"></select></label>
           <label>Название пресета<input id="theme-preset-name" maxlength="48" autocomplete="off"></label>
           <div class="settings-actions"><button class="shortcut-key" id="theme-save-preset" type="button">Сохранить пресет</button></div>
@@ -525,6 +589,23 @@
       </div></details>
     </form>
   </dialog>
+  <dialog id="discord-channel-dialog" aria-labelledby="discord-channel-title">
+    <form method="dialog" id="discord-channel-form">
+      <div class="settings-head">
+        <h2 id="discord-channel-title">Канал Discord</h2>
+        <button class="icon-button" id="discord-channel-close" type="button" aria-label="Закрыть" data-icon="close"></button>
+      </div>
+      <label>Ссылка на войс<input id="discord-channel-link" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="discord.com/channels/…"></label>
+      <div id="discord-channel-recent" hidden>
+        <h3>Последние войсы</h3>
+        <div id="discord-channel-list"></div>
+      </div>
+      <p id="discord-channel-status" role="status" hidden></p>
+      <div class="dialog-actions">
+        <button id="discord-channel-save" class="accent-button" type="submit">Выбрать</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="room-dialog" aria-labelledby="room-title">
     <form method="dialog">
       <div class="settings-head">
@@ -533,48 +614,35 @@
       </div>
       <div id="room-connect" class="settings-section-content">
         <div class="room-mode-switch" role="group" aria-label="Действие с комнатой">
-          <button class="shortcut-key" id="room-show-create" type="button" aria-pressed="true">Создать комнату</button>
+          <button class="shortcut-key" id="room-show-create" type="button" aria-pressed="true">Создать</button>
           <button class="shortcut-key" id="room-show-join" type="button" aria-pressed="false">Присоединиться</button>
         </div>
         <section id="room-create-fields">
-        <label>Участников, включая тебя
-          <input id="room-capacity" class="room-capacity" type="number" inputmode="numeric" min="2" max="10" step="1" value="2">
-        </label>
-        <label>Права по умолчанию
-          <select id="room-approval">
-            <option value="auto">Полные права</option>
-            <option value="blocked">Без прав</option>
-          </select>
-        </label>
-        <label class="settings-toggle"><input id="room-wait-ready" type="checkbox"> Ждать готовности всех участников</label>
-        <div class="settings-actions">
+          <div class="room-create-options">
+            <label>Мест
+              <input id="room-capacity" class="room-capacity" type="number" inputmode="numeric" min="2" max="10" step="1" value="2">
+            </label>
+            <label>Права участников
+              <select id="room-approval">
+                <option value="auto">Полные права</option>
+                <option value="blocked">Без прав</option>
+              </select>
+            </label>
+          </div>
+          <label class="settings-toggle"><input id="room-wait-ready" type="checkbox"> Ждать загрузки у всех</label>
           <button class="accent-button room-submit" id="room-create" type="button">Создать комнату</button>
-        </div>
         </section>
         <section id="room-join-fields" hidden>
-          <label>Код друга<input id="room-code" autocomplete="off" spellcheck="false" placeholder="Вставь код приглашения"></label>
+          <label>Код приглашения<input id="room-code" autocomplete="off" spellcheck="false" placeholder="Вставь код"></label>
           <button class="accent-button room-submit" id="room-join" type="button">Присоединиться</button>
         </section>
       </div>
       <div id="room-controls" class="settings-section-content" hidden>
-        <div id="room-invitation">
-          <label>Код приглашения<input id="room-invite" readonly></label>
-          <button class="shortcut-key" id="room-copy" type="button">Скопировать код</button>
-        </div>
-        <div id="room-discord-access" class="settings-section-content" hidden>
-          <label class="settings-toggle"><input id="room-discord-invites" type="checkbox"> Приглашения в Discord</label>
-          <p id="room-discord-invite-status" role="status" hidden></p>
-          <div class="settings-actions">
-            <button class="shortcut-key" id="room-discord-send" type="button" hidden>Отправить в чат войса</button>
-            <span id="room-discord-send-status" role="status" hidden></span>
-          </div>
-          <div id="room-discord-requests" class="settings-section-content" hidden></div>
-        </div>
         <div class="settings-head room-session-head"><p id="room-members"></p>
           <button class="icon-button" id="room-open-settings" type="button" aria-label="Настройки комнаты" title="Настройки комнаты" data-icon="settings" hidden></button>
         </div>
         <div id="room-live-capacity-row" hidden>
-          <label>Всего мест
+          <label>Мест
             <input id="room-live-capacity" class="room-capacity" type="number" inputmode="numeric" min="2" max="10" step="1" value="2" aria-describedby="room-capacity-status">
           </label>
           <button id="room-apply-capacity" class="shortcut-key" type="button" disabled>Применить</button>
@@ -584,6 +652,16 @@
           <label>Права по умолчанию<select id="room-permission"></select></label>
           <div id="room-participants"></div>
         </section>
+        <div id="room-invitation">
+          <div class="settings-actions">
+            <button class="shortcut-key" id="room-copy" type="button">Скопировать код</button>
+            <button class="shortcut-key" id="room-discord-send" type="button" hidden>Пригласить в чат войса</button>
+          </div>
+          <input id="room-invite" aria-label="Код приглашения" readonly hidden>
+          <span id="room-discord-send-status" role="status" hidden></span>
+          <p id="room-discord-invite-status" role="status" hidden></p>
+          <div id="room-discord-requests" class="settings-section-content" hidden></div>
+        </div>
         <div id="room-proposals" hidden></div>
         <p id="room-discord-status" role="status" hidden></p>
         <div class="settings-actions">

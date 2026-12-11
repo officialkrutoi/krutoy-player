@@ -70,12 +70,27 @@ export class PlaybackQueue {
     return entry;
   }
 
-  insert(tracks, position = this.entries.length) {
-    const entries = tracks.map(track => this.#entry(track, true));
+  insert(tracks, position = this.entries.length, manual = true) {
+    const entries = tracks.map(track => this.#entry(track, manual));
     const neighbor = this.entries[position];
     this.entries.splice(position, 0, ...entries);
     const originalPosition = neighbor ? this.#original.indexOf(neighbor.id) : this.#original.length;
     this.#original.splice(originalPosition, 0, ...entries.map(entry => entry.id));
+  }
+
+  appendCollection(tracks) {
+    const queued = new Set(this.entries.slice(Math.max(0, this.position)).map(entry => entry.track.path));
+    const additions = [];
+    for (const track of tracks) {
+      if (queued.has(track.path)) continue;
+      queued.add(track.path);
+      additions.push(track);
+    }
+    if (!additions.length) return 0;
+    const start = this.entries.length;
+    this.insert(additions, start, false);
+    if (this.shuffle) this.#shuffleFrom(start);
+    return additions.length;
   }
 
   select(id) {
@@ -148,11 +163,13 @@ export class PlaybackQueue {
   }
 
   #shuffleUpcoming() {
-    const entries = this.upcoming;
-    for (let index = entries.length - 1; index > 0; index--) {
-      const other = Math.floor(Math.random() * (index + 1));
-      [entries[index], entries[other]] = [entries[other], entries[index]];
+    this.#shuffleFrom(this.position + 1);
+  }
+
+  #shuffleFrom(start) {
+    for (let index = this.entries.length - 1; index > start; index--) {
+      const other = start + Math.floor(Math.random() * (index - start + 1));
+      [this.entries[index], this.entries[other]] = [this.entries[other], this.entries[index]];
     }
-    this.#replaceUpcoming(entries);
   }
 }

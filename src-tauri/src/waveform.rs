@@ -21,6 +21,7 @@ const WINDOW_BYTES: usize = SAMPLES_PER_WINDOW * 4;
 pub struct WaveformJobs {
     latest: AtomicU64,
     decoder: Mutex<()>,
+    recap_decoder: Mutex<()>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -110,6 +111,141 @@ pub async fn track_waveform(
 }
 
 #[tauri::command]
+pub async fn recap_accents(app: AppHandle, path: String) -> Result<Vec<f64>, String> {
+    let path = PathBuf::from(path);
+    if !path.is_absolute() || !app.asset_protocol_scope().is_allowed(&path) {
+        return Err("Файл вне подключённой медиатеки.".to_owned());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let jobs = app.state::<WaveformJobs>();
+        let _decoder = jobs
+            .recap_decoder
+            .lock()
+            .map_err(|error| error.to_string())?;
+        let cache = cache_path(&app, &path, "recap-accents-v1");
+        if let Some(accents) = cache
+            .as_ref()
+            .and_then(|path| fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice::<Vec<f64>>(&bytes).ok())
+        {
+            return Ok(accents);
+        }
+        let accents = find_recap_accents(&recap_levels(&path)?);
+        if let Some((cache, bytes)) = cache.zip(serde_json::to_vec(&accents).ok()) {
+            let _ = fs::write(cache, bytes);
+        }
+        Ok(accents)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn recap_levels(path: &Path) -> Result<Vec<(f32, f32)>, String> {
+    let executable = ffmpeg().ok_or("FFmpeg недоступен.")?;
+    let mut command = Command::new(executable);
+    command
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file,pipe",
+            "-i",
+        ])
+        .arg(path)
+        .args([
+            "-map", "0:a:0", "-vn", "-sn", "-dn", "-t", "96", "-ac", "1", "-ar", "8000", "-f",
+            "s16le", "pipe:1",
+        ])
+        .stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let result = command.output().map_err(|error| error.to_string())?;
+    if !result.status.success() {
+        return Ok(Vec::new());
+    }
+    let mut low = 0.0f32;
+    let mut levels = Vec::new();
+    for frame in result.stdout.chunks_exact(1600) {
+        let mut energy = 0.0;
+        let mut bass = 0.0;
+        for value in frame.chunks_exact(2) {
+            let sample = f32::from(i16::from_le_bytes([value[0], value[1]])) / 32768.0;
+            low += 0.098 * (sample - low);
+            energy += sample * sample;
+            bass += low * low;
+        }
+        levels.push(((energy / 800.0).sqrt(), (bass / 800.0).sqrt()));
+    }
+    Ok(levels)
+}
+
+fn find_recap_accents(levels: &[(f32, f32)]) -> Vec<f64> {
+    if levels.len() < 42 {
+        return Vec::new();
+    }
+    let mean = |start: usize, end: usize| {
+        let (energy, bass) = levels[start..end]
+            .iter()
+            .fold((0.0, 0.0), |(sum, low), &(level, sub)| {
+                (sum + level, low + sub)
+            });
+        (energy / (end - start) as f32, bass / (end - start) as f32)
+    };
+    let mut sorted = levels.iter().map(|frame| frame.0).collect::<Vec<_>>();
+    sorted.sort_unstable_by(f32::total_cmp);
+    let reference = sorted[sorted.len() * 9 / 10].max(0.004);
+    let mut candidates = Vec::new();
+    for frame in 20..levels.len().saturating_sub(15) {
+        let (before, bass_before) = mean(frame - 9, frame);
+        let (after, bass_after) = mean(frame, frame + 7);
+        let energy_rise = (after - before) / reference;
+        let bass_rise = (bass_after - bass_before) / reference;
+        let onset = (levels[frame].0 - levels[frame - 1].0
+            + (levels[frame].1 - levels[frame - 1].1) * 0.6)
+            / reference;
+        if onset < 0.045 || after < reference * 0.32 || energy_rise + bass_rise < 0.075 {
+            continue;
+        }
+        let score = (energy_rise + bass_rise * 0.8 + onset * 0.4) / (1.0 + frame as f32 / 2200.0);
+        candidates.push((frame, score));
+    }
+    candidates.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
+    let mut picks = Vec::<usize>::new();
+    for (frame, _) in candidates {
+        if picks.iter().all(|other| other.abs_diff(frame) >= 70) {
+            picks.push(frame);
+            if picks.len() == 3 {
+                break;
+            }
+        }
+    }
+    picks.into_iter().map(|frame| frame as f64 / 10.0).collect()
+}
+
+#[cfg(test)]
+mod recap_tests {
+    use super::find_recap_accents;
+
+    #[test]
+    fn recap_picks_the_start_of_a_sustained_rise() {
+        let mut levels = vec![(0.031, 0.006); 270];
+        levels[101..].fill((0.42, 0.28));
+        levels[73] = (0.25, 0.025);
+        assert_eq!(find_recap_accents(&levels).first(), Some(&10.1));
+    }
+
+    #[test]
+    fn recap_uses_no_onset_when_a_track_stays_level() {
+        assert!(find_recap_accents(&[(0.22, 0.1); 440]).is_empty());
+        assert!(find_recap_accents(&[(0.0, 0.0); 300]).is_empty());
+    }
+}
+
+#[tauri::command]
 pub async fn album_waveforms(
     window: tauri::WebviewWindow,
     paths: Vec<String>,
@@ -160,7 +296,7 @@ fn cached_analysis(
     cancelled: impl Fn() -> bool,
     require_hash: bool,
 ) -> Result<TrackAnalysis, String> {
-    let cache = cache_path(app, path);
+    let cache = cache_path(app, path, "track-analysis-v4");
     if let Some(analysis) = cache
         .as_ref()
         .and_then(|path| fs::read(path).ok())
@@ -205,7 +341,7 @@ fn album_loudness(blocks: &[u64]) -> Option<f32> {
         .map(|lufs| lufs as f32)
 }
 
-fn cache_path(app: &AppHandle, path: &Path) -> Option<PathBuf> {
+fn cache_path(app: &AppHandle, path: &Path, namespace: &str) -> Option<PathBuf> {
     let metadata = fs::metadata(path).ok()?;
     if !metadata.is_file() {
         return None;
@@ -214,7 +350,7 @@ fn cache_path(app: &AppHandle, path: &Path) -> Option<PathBuf> {
     path.hash(&mut hash);
     metadata.len().hash(&mut hash);
     metadata.modified().ok()?.hash(&mut hash);
-    let directory = app.path().app_cache_dir().ok()?.join("track-analysis-v4");
+    let directory = app.path().app_cache_dir().ok()?.join(namespace);
     fs::create_dir_all(&directory).ok()?;
     Some(directory.join(format!("{:016x}.json", hash.finish())))
 }

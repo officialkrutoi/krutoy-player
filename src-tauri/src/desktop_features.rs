@@ -1,5 +1,5 @@
-use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, fs, sync::{atomic::{AtomicBool, Ordering}, Mutex}};
+use serde::Serialize;
+use std::{fs, sync::atomic::{AtomicBool, Ordering}};
 use tauri::{AppHandle, Manager, PhysicalPosition, WebviewWindow};
 
 pub struct TrayPreferences(AtomicBool);
@@ -155,7 +155,7 @@ pub fn popup_transport(window: WebviewWindow, direction: String) -> Result<(), S
 
 #[tauri::command]
 pub fn popup_volume(window: WebviewWindow, percent: u8) -> Result<(), String> {
-    if window.label() != "now-playing" || percent > 100 {
+    if window.label() != "now-playing" || percent > 200 {
         return Err("Недопустимое значение громкости".into());
     }
     window.app_handle().get_webview_window("main")
@@ -206,72 +206,6 @@ pub fn notify_track(
         .map_err(|e| e.to_string())?;
     popup.show().map_err(|e| e.to_string())
 }
-
-#[derive(Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TrackStats {
-    title: String,
-    artist: String,
-    plays: u64,
-    seconds: f64,
-}
-
-#[derive(Default)]
-pub struct ListeningStats(Mutex<()>);
-
-fn stats_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
-    Ok(app
-        .path()
-        .home_dir()
-        .map_err(|e| e.to_string())?
-        .join("Documents")
-        .join("LocalPlayer")
-        .join("listening-stats.json"))
-}
-
-fn read_stats(path: &std::path::Path) -> Result<HashMap<String, TrackStats>, String> {
-    match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
-        Err(error) => Err(error.to_string()),
-    }
-}
-
-#[tauri::command]
-pub async fn read_track_stats(app: AppHandle) -> Result<HashMap<String, TrackStats>, String> {
-    tauri::async_runtime::spawn_blocking(move || read_stats(&stats_path(&app)?))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-pub async fn save_track_stats(
-    app: AppHandle,
-    changes: HashMap<String, TrackStats>,
-) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<ListeningStats>();
-        let _lock = state.0.lock().map_err(|e| e.to_string())?;
-        let path = stats_path(&app)?;
-        let mut stats = read_stats(&path)?;
-        for (key, change) in changes {
-            let item = stats.entry(key).or_default();
-            item.title = change.title;
-            item.artist = change.artist;
-            item.plays = item.plays.saturating_add(change.plays);
-            item.seconds += change.seconds.max(0.0);
-        }
-        fs::create_dir_all(path.parent().expect("stats parent")).map_err(|e| e.to_string())?;
-        let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-        let json = serde_json::to_vec_pretty(&stats).map_err(|e| e.to_string())?;
-        fs::write(&temp, json)
-            .and_then(|_| fs::rename(temp, path))
-            .map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
 
 fn room_download_destination(
     window: &WebviewWindow, root: Option<String>, title: &str, sender: &str, extension: &str,

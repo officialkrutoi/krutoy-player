@@ -1,3 +1,4 @@
+import { preferences } from './profile-storage.js';
 export function loudnessCorrection(lufs, peak) {
   if (!Number.isFinite(lufs) || lufs <= -70) return 0;
   const desired = -14 - lufs;
@@ -29,8 +30,8 @@ export function setupNormalization(elements, toggle, status, presetPicker, effec
   let analysis;
   let audioUnavailable = false;
 
-  toggle.checked = localStorage.getItem('normalize-volume') === 'true';
-  const savedPreset = localStorage.getItem('effects-preset');
+  toggle.checked = preferences.getItem('normalize-volume') === 'true';
+  const savedPreset = preferences.getItem('effects-preset');
   presetPicker.value = Object.hasOwn(presets, savedPreset) ? savedPreset : 'off';
   function currentPreset() { return presetDefaults(presetPicker.value); }
 
@@ -112,12 +113,12 @@ export function setupNormalization(elements, toggle, status, presetPicker, effec
   }
 
   toggle.addEventListener('change', () => {
-    localStorage.setItem('normalize-volume', String(toggle.checked));
+    preferences.setItem('normalize-volume', String(toggle.checked));
     if (toggle.checked) activate();
     else updateGain();
   });
   presetPicker.addEventListener('change', () => {
-    localStorage.setItem('effects-preset', presetPicker.value);
+    preferences.setItem('effects-preset', presetPicker.value);
     activate();
     applyPreset();
   });

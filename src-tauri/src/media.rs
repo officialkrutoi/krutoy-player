@@ -525,13 +525,7 @@ pub async fn library_storage(
     let app: AppHandle = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
         use lofty::{file::AudioFile, probe::Probe};
-        let index: HashMap<String, crate::IndexedTrack> = app
-            .path()
-            .app_cache_dir()
-            .ok()
-            .and_then(|path| fs::read(path.join("library-index-v4.json")).ok())
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+        let index = crate::database::read_library_durations(&app).unwrap_or_default();
         let downloads = downloads.map(PathBuf::from).or_else(|| {
             app.path()
                 .download_dir()
@@ -571,7 +565,7 @@ pub async fn library_storage(
                 let duration = *indexed_durations.entry(key.clone()).or_insert_with(|| {
                     index
                         .get(&key)
-                        .map(|entry| entry.track.duration)
+                        .copied()
                         .filter(|seconds| *seconds > 0.0)
                         .or_else(|| {
                             Probe::open(item.path())

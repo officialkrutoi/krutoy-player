@@ -36,7 +36,7 @@ async function resolveInvite({ code }) {
   if (channel?.type !== ChannelType.GuildVoice || !guild?.id || !channel.id) {
     throw new BotError('Приглашение должно вести в обычный голосовой канал. Нажми ПКМ на нужном канале в Discord и скопируй ссылку.');
   }
-  return { serverId: guild.id, channelId: channel.id };
+  return { serverId: guild.id, channelId: channel.id, name: channel.name, serverName: guild.name };
 }
 
 async function setIcon({ token, applicationId }) {
@@ -84,7 +84,7 @@ function clockTime(seconds) {
   return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
 }
 
-async function sendRoomInvite(channel, client, { invitation, inviter, inviteRequest }) {
+async function sendRoomInvite(channel, client, { invitation, inviter, inviteRequest }, emit) {
   let message;
   try {
     const match = /^([a-z0-9-]{1,63})\.([A-Za-z0-9_-]{24})$/.exec(invitation?.invite || '');
@@ -138,7 +138,7 @@ async function sendRoomInvite(channel, client, { invitation, inviter, inviteRequ
   } catch (error) {
     message = error instanceof BotError ? error.message : 'Не удалось отправить приглашение в чат войса.';
   }
-  send({ inviteRequest, message });
+  emit({ inviteRequest, message });
 }
 
 function audioDecoder(ffmpeg, path, position) {
@@ -151,31 +151,26 @@ function audioDecoder(ffmpeg, path, position) {
   ], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
 }
 
-async function broadcast(config, signal, inputState) {
+async function broadcast(client, config, signal, inputState, emit, setActivity) {
   let lastPhase;
-  function report(phase, message) {
+  function report(phase, message, channel) {
     if (signal.aborted || phase === lastPhase) return;
     lastPhase = phase;
-    send({ phase, message });
+    emit({ phase, message, channel });
   }
-  report('connecting', 'Подключаю бота к Discord…');
-  const client = new Client({
-    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
-    rest: { timeout: 8000, retries: 1 },
-  });
-  client.on(Events.Error, () => {});
   const player = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Stop } });
-  let connection, decoder, previous, attempt;
+  let channel, connection, decoder, previous, attempt, voiceChanged;
   const total = { millis: config.listening?.millis || 0, plays: config.listening?.plays || 0 };
   let stream, playCount, audience = false;
-  let lastPresence = '', nextPresence = 0;
+  let listeners = [], outputSignature;
+  let nextPresence = 0;
   let failed = false;
   let disconnectedAt;
   let disconnected;
 
   function flushListening() {
     if (!stream?.pending) return;
-    send({ listening: { track: stream.view.track, millis: stream.pending, plays: stream.plays } });
+    emit({ listening: { track: stream.view.track, millis: stream.pending, plays: stream.plays } });
     stream.pending = stream.plays = 0;
   }
 
@@ -199,6 +194,7 @@ async function broadcast(config, signal, inputState) {
 
   function publishPresence(view) {
     if (Date.now() < nextPresence || !client.isReady()) return;
+    nextPresence = Date.now() + 1000;
     const minutes = Math.floor(total.millis / 60000);
     const listened = (minutes >= 60 ? Math.floor(minutes / 60) + ' ч ' : '') + (minutes % 60) + ' мин';
     const summary = total.plays + ' просл. · ' + listened;
@@ -215,14 +211,7 @@ async function broadcast(config, signal, inputState) {
       const title = name.length <= budget ? name : name.slice(0, budget - 1).replace(/[\uD800-\uDBFF]$/u, '') + '…';
       text = prefix + title + suffix;
     }
-    if (text === lastPresence) return;
-    nextPresence = Date.now() + 4200;
-    try {
-      client.user.setPresence({ activities: [{ name: 'Custom Status', type: ActivityType.Custom, state: text }] });
-      lastPresence = text;
-    } catch {
-      // A reconnect or a rejected status update must not interrupt voice playback.
-    }
+    setActivity(text);
   }
 
   function stop() {
@@ -257,11 +246,7 @@ async function broadcast(config, signal, inputState) {
   player.on('error', error => fail(error.resource.metadata));
   player.on(AudioPlayerStatus.Playing, () => report('playing', 'Звук идёт в Discord.'));
   try {
-    const ready = AbortSignal.any([signal, AbortSignal.timeout(18000)]);
-    await Promise.all([once(client, Events.ClientReady, { signal: ready }), client.login(config.token)]);
-    signal.throwIfAborted();
-    void client.application.fetch().catch(() => {});
-    const channel = await findVoiceChannel(client, config);
+    channel = await findVoiceChannel(client, config);
     signal.throwIfAborted();
     if (!channel.joinable || !channel.speakable) throw new BotError('Боту нужны права «Подключаться» и «Говорить» в этом канале.');
     if (channel.guild.members.me?.voice.channelId) throw new BotError('Этот бот уже подключён к голосовому каналу сервера.');
@@ -272,26 +257,29 @@ async function broadcast(config, signal, inputState) {
     connection.on('error', () => {});
     function updateAudience() {
       sampleListening();
-      audience = !channel.guild.members.me?.voice?.mute
-        && Boolean(channel.members?.some(member => !member.user.bot && !member.voice.deaf));
+      const audible = [...(channel.members?.values() || [])].filter(member => !member.user.bot && !member.voice.deaf);
+      audience = !channel.guild.members.me?.voice?.mute && audible.length > 0;
+      listeners = audible.map(member => member.id).filter(Boolean).sort();
     }
     updateAudience();
-    client.on(Events.VoiceStateUpdate, (before, after) => {
+    voiceChanged = (before, after) => {
       if (before.channelId === channel.id || after.channelId === channel.id) updateAudience();
       if (before.channelId !== channel.id || after.channelId === channel.id) return;
       if (after.id === client.user.id) disconnected = 'Бот отключён от голосового канала.';
-      else if (after.id === config.userId) disconnected = 'Ты вышел из войса. Трансляция остановлена.';
       if (disconnected) stop();
-    });
+    };
+    client.on(Events.VoiceStateUpdate, voiceChanged);
     await entersState(connection, VoiceConnectionStatus.Ready, AbortSignal.any([signal, AbortSignal.timeout(20000)]));
     connection.subscribe(player);
     inputState.invite = data => {
       if (disconnected || connection.state.status !== VoiceConnectionStatus.Ready) {
-        return send({ inviteRequest: data.inviteRequest, message: 'Бот ещё подключается к войсу.' });
+        return emit({ inviteRequest: data.inviteRequest, message: 'Бот ещё подключается к войсу.' });
       }
-      void sendRoomInvite(channel, client, data);
+      void sendRoomInvite(channel, client, data, emit);
     };
-    report('ready', 'Бот в войсе «' + channel.name + '».');
+    report('ready', 'Бот в войсе «' + channel.name + '».', {
+      serverId: channel.guild.id, channelId: channel.id, name: channel.name, serverName: channel.guild.name,
+    });
     while (!signal.aborted) {
       if (disconnected) throw new BotError(disconnected);
       const view = inputState.playback;
@@ -328,20 +316,138 @@ async function broadcast(config, signal, inputState) {
         }
       }
       publishPresence(fresh ? view : null);
+      const output = {
+        botId: client.user.id, channelId: channel.id,
+        current: fresh && audience && stream?.view.current === view.current
+          && player.state.status === AudioPlayerStatus.Playing && connection.state.status === VoiceConnectionStatus.Ready
+          ? view.current : null,
+        listeners,
+      };
+      const signature = JSON.stringify(output);
+      if (signature !== outputSignature) {
+        outputSignature = signature;
+        emit({ output });
+      }
       await delay(160, undefined, { signal });
     }
   } finally {
     inputState.invite = undefined;
+    if (voiceChanged) client.off(Events.VoiceStateUpdate, voiceChanged);
     stop();
     if (connection?.state.status !== VoiceConnectionStatus.Destroyed) connection?.destroy();
-    client.destroy();
+    // Let Discord confirm the leave before the next broadcast checks the bot's channel.
+    for (let tries = 0; connection && channel.guild.members.me?.voice.channelId === channel.id && tries < 10; tries++) {
+      await delay(120);
+    }
+  }
+}
+
+function connectionMessage(error) {
+  return error instanceof BotError ? error.message : error.code === 'TokenInvalid'
+    ? 'Discord отклонил токен бота.' : 'Не удалось подключиться к Discord. Проверь интернет и доступ бота к каналу.';
+}
+
+async function connectBot(token, signal) {
+  for (let retry = 1000; ; retry = Math.min(retry * 2, 30000)) {
+    signal.throwIfAborted();
+    const client = new Client({
+      intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
+      rest: { timeout: 8000, retries: 1 },
+    });
+    client.on(Events.Error, () => {});
+    try {
+      const ready = AbortSignal.any([signal, AbortSignal.timeout(18000)]);
+      await Promise.all([once(client, Events.ClientReady, { signal: ready }), client.login(token)]);
+      signal.throwIfAborted();
+      return client;
+    } catch (error) {
+      await client.destroy();
+      if (signal.aborted || error.code === 'TokenInvalid') throw error;
+      send({ bot: 'connecting', message: 'Бот переподключается к Discord…' });
+      await delay(retry, undefined, { signal });
+    }
+  }
+}
+
+async function serveBot(token, signal, inputState) {
+  let client, current, activityTimer;
+  let wantedActivity = '', publishedActivity = '', nextActivity = 0;
+  function publishActivity() {
+    activityTimer = undefined;
+    if (signal.aborted || !client?.isReady() || wantedActivity === publishedActivity) return;
+    const wait = nextActivity - Date.now();
+    if (wait > 0) {
+      activityTimer = setTimeout(publishActivity, wait);
+      return;
+    }
+    nextActivity = Date.now() + 4200;
+    try {
+      client.user.setPresence({ activities: wantedActivity
+        ? [{ name: 'Custom Status', type: ActivityType.Custom, state: wantedActivity }] : [] });
+      publishedActivity = wantedActivity;
+    } catch {
+      // The visual status is independent of audio delivery.
+    }
+  }
+  function setActivity(text) {
+    wantedActivity = text;
+    if (!activityTimer) publishActivity();
+  }
+
+  function receive(data) {
+    if (data.start) {
+      const prior = current;
+      prior?.controller.abort();
+      const { id } = data.start;
+      const controller = new AbortController();
+      const run = current = { id, controller, view: {} };
+      const active = AbortSignal.any([signal, controller.signal]);
+      const emit = value => send({ ...value, id });
+      run.done = (async () => {
+        await prior?.done;
+        const ready = AbortSignal.any([active, AbortSignal.timeout(22000)]);
+        emit({ phase: 'connecting', message: 'Подключаю к голосовому каналу…' });
+        while (!client?.isReady()) await delay(200, undefined, { signal: ready });
+        active.throwIfAborted();
+        await broadcast(client, data.start, active, run.view, emit, setActivity);
+      })().catch(error => {
+        if (!active.aborted) emit({ phase: 'error', message: connectionMessage(error) });
+      }).finally(() => {
+        setActivity('');
+        if (current === run) current = undefined;
+        emit({ phase: 'closed', message: 'Трансляция в Discord остановлена.' });
+      });
+      return;
+    }
+    if (!current || data.id !== current.id) return;
+    if (data.stop) current.controller.abort();
+    else if (Object.hasOwn(data, 'playback')) {
+      current.view.playback = data.playback && { ...data.playback, at: Date.now() };
+    } else if (typeof data.inviteRequest === 'string') {
+      if (current.view.invite) current.view.invite(data);
+      else send({ id: current.id, inviteRequest: data.inviteRequest, message: 'Бот ещё подключается к войсу.' });
+    }
+  }
+  inputState.receive = receive;
+  for (const data of inputState.pending.splice(0)) receive(data);
+  send({ bot: 'connecting', message: 'Подключаю бота к Discord…' });
+  try {
+    client = await connectBot(token, signal);
+    send({ bot: 'online', message: 'Бот онлайн.' });
+    void client.application.fetch().catch(() => {});
+    if (!signal.aborted) await once(signal, 'abort');
+  } finally {
+    current?.controller.abort();
+    await current?.done;
+    clearTimeout(activityTimer);
+    await client?.destroy();
   }
 }
 
 const mode = process.argv[2];
 const controller = new AbortController();
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
-const inputState = {};
+const inputState = { pending: [] };
 const config = await new Promise((resolve, reject) => {
   let configured = false;
   input.on('line', line => {
@@ -354,31 +460,26 @@ const config = await new Promise((resolve, reject) => {
     if (!configured) {
       configured = true;
       resolve(data);
-    } else if (mode === 'broadcast') {
-      if (Object.hasOwn(data, 'playback')) inputState.playback = data.playback && { ...data.playback, at: Date.now() };
-      if (typeof data.inviteRequest === 'string') {
-        if (inputState.invite) inputState.invite(data);
-        else send({ inviteRequest: data.inviteRequest, message: 'Бот ещё подключается к войсу.' });
-      }
+    } else if (mode === 'gateway') {
+      if (inputState.receive) inputState.receive(data);
+      else inputState.pending.push(data);
     }
   });
   input.once('close', () => {
-    if (mode === 'broadcast') controller.abort();
+    if (mode === 'gateway') controller.abort();
     resolve(null);
   });
 }).catch(() => null);
 try {
   if (config) {
-    if (mode === 'broadcast') await broadcast(config, controller.signal, inputState);
+    if (mode === 'gateway') await serveBot(config.token, controller.signal, inputState);
     if (mode === 'inspect') send({ appId: (await discordRequest(config.token, '/applications/@me')).id });
     if (mode === 'icon') send(await setIcon(config));
     if (mode === 'resolve-invite') send(await resolveInvite(config));
   }
 } catch (error) {
   if (!controller.signal.aborted) {
-    const message = error instanceof BotError ? error.message : error.code === 'TokenInvalid'
-      ? 'Discord отклонил токен бота.' : 'Не удалось подключиться к Discord. Проверь интернет и доступ бота к каналу.';
-    send({ phase: 'error', message });
+    send({ ...(mode === 'gateway' ? { bot: 'error' } : { phase: 'error' }), message: connectionMessage(error) });
     process.exitCode = 1;
   }
 } finally {

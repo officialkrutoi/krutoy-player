@@ -1,6 +1,6 @@
 {
   "name": "local-player",
-  "version": "0.10.9",
+  "version": "0.10.9-dev.8",
   "private": true,
   "type": "module",
   "scripts": {

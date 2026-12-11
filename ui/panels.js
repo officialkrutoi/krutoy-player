@@ -1,3 +1,4 @@
+import { preferences } from './profile-storage.js';
 import { animateLayout, motionEnabled } from './motion.js';
 
 const original = ['library', 'browse', 'now'];
@@ -12,29 +13,29 @@ export function setupPanels(workspace, leftHandle, rightHandle, documents) {
   const floating = new Map();
   const opening = new Set();
   const detachSetting = document.getElementById('floating-panels');
-  detachSetting.checked = localStorage.getItem('floating-panels') === 'true';
+  detachSetting.checked = preferences.getItem('floating-panels') === 'true';
   detachSetting.addEventListener('change', () => {
-    localStorage.setItem('floating-panels', String(detachSetting.checked));
+    preferences.setItem('floating-panels', String(detachSetting.checked));
     if (!detachSetting.checked) for (const id of original) returnPanel(id);
     refresh();
   });
   const defaults = () => {
     const width = Math.max(900, workspace.clientWidth);
-    const left = Number(localStorage.getItem('panel-left')) || 290;
-    const right = Number(localStorage.getItem('panel-right')) || 340;
+    const left = Number(preferences.getItem('panel-left')) || 290;
+    const right = Number(preferences.getItem('panel-right')) || 340;
     return split('x', 'library', split('x', 'browse', 'now', 1 - right / (width - left)), left / width);
   };
   let layout;
-  try { layout = JSON.parse(localStorage.getItem('dock-layout')); } catch {}
+  try { layout = JSON.parse(preferences.getItem('dock-layout')); } catch {}
   layout ||= defaults();
   let dragging;
   let hint;
   let renderedLayout;
   let renderedPanels;
   let savedSizes;
-  try { savedSizes = JSON.parse(localStorage.getItem('dock-default-sizes')) || {}; } catch { savedSizes = {}; }
+  try { savedSizes = JSON.parse(preferences.getItem('dock-default-sizes')) || {}; } catch { savedSizes = {}; }
   let savedExpanded;
-  try { savedExpanded = JSON.parse(localStorage.getItem('dock-hover-sizes')) || {}; } catch { savedExpanded = {}; }
+  try { savedExpanded = JSON.parse(preferences.getItem('dock-hover-sizes')) || {}; } catch { savedExpanded = {}; }
   const expandedSizes = { ...savedExpanded };
   const sizeMenu = document.createElement('div');
   sizeMenu.className = 'album-context dock-size-menu';
@@ -47,7 +48,7 @@ export function setupPanels(workspace, leftHandle, rightHandle, documents) {
   sizeMenu.append(rememberNormal, rememberExpanded);
   document.body.append(sizeMenu);
 
-  function save() { localStorage.setItem('dock-layout', JSON.stringify(layout)); }
+  function save() { preferences.setItem('dock-layout', JSON.stringify(layout)); }
 
   function remove(tree, id) {
     if (typeof tree === 'string') return tree === id ? null : tree;
@@ -69,7 +70,7 @@ export function setupPanels(workspace, leftHandle, rightHandle, documents) {
     const size = edge === 'left' || edge === 'right' ? rect.width : rect.height;
     if (floating.has(id)) returnPanel(id);
     layout = insert(remove(layout, id), target, id, edge, size);
-    animateLayout(workspace, '[data-dock-panel]', refresh, 'Drag');
+    animateLayout(workspace, '[data-dock-panel]', refresh);
     save();
   }
 
@@ -199,15 +200,19 @@ export function setupPanels(workspace, leftHandle, rightHandle, documents) {
   const hoverSetting = document.getElementById('hover-panels');
   const libraryList = panels.library.querySelector('#library-list');
   const coverSize = panels.library.querySelector('#library-size');
-  const queueContent = panels.now.querySelector('#queue-content');
-  hoverSetting.checked = localStorage.getItem('hover-panels') === 'true';
+  const libraryFilter = panels.library.querySelector('.library-filter');
+  const libraryTabs = libraryFilter.querySelector('.library-switch');
+  hoverSetting.checked = preferences.getItem('hover-panels') === 'true';
   let hoverPanel;
   let pendingHover;
   let hoverTimer;
   let focusedDivider;
+  let coverGrid;
+  let coverGridRelease;
+  const coverCards = () => [...libraryList.querySelectorAll(':scope > .library-album')];
 
   function canExpand(id) {
-    return (id === 'library' || (id === 'now' && !queueContent.hidden))
+    return id === 'library'
       && !document.body.dataset.albumFullscreen && !document.body.classList.contains('clip-fullscreen')
       && !document.fullscreenElement && workspace.contains(panels[id]);
   }
@@ -231,21 +236,71 @@ export function setupPanels(workspace, leftHandle, rightHandle, documents) {
     return { root, side, center, lanes };
   }
 
-  function coverGrowth(baseWidth) {
+  function captureCoverGrid() {
+    if (['compact', 'list'].includes(libraryList.dataset.view)) return;
+    const cards = coverCards();
+    if (!cards.length) return;
     const style = getComputedStyle(libraryList);
+    const widths = style.gridTemplateColumns.split(/\s+/).filter(value => parseFloat(value) > 0);
+    if (!widths.length) return;
+    const columns = widths.length;
     const gap = parseFloat(style.columnGap) || 0;
-    const insets = Math.max(0, panels.library.offsetWidth - libraryList.clientWidth)
-      + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
-    const tileAt = width => Number(coverSize.value) + Math.max(0, Math.min(26, .08 * (width - 2) - 19.2));
-    const pitch = tileAt(baseWidth) + gap;
-    let growth = pitch;
-    if (!['compact', 'list'].includes(libraryList.dataset.view)) {
-      const columns = width => Math.max(1, Math.floor((width - insets + gap) / (tileAt(width) + gap)));
-      const next = columns(baseWidth) + 1;
-      while (columns(baseWidth + growth) < next && growth < pitch * 1.25) growth++;
-      while (columns(baseWidth + growth) > next && growth > pitch * .75) growth--;
+    const rows = cards.filter((_, index) => index % columns === 0);
+    const scrollTop = libraryList.scrollTop;
+    const first = Math.max(0, rows.findIndex(card => card.offsetTop + card.offsetHeight > scrollTop));
+    const bottom = scrollTop + libraryList.clientHeight;
+    const last = rows.findIndex(card => card.offsetTop >= bottom);
+    return {
+      cards, widths, columns, first, end: last < 0 ? rows.length : last, bottom,
+      pitch: parseFloat(widths[0]) + gap, headerHeight: libraryFilter.offsetHeight, tabsWidth: libraryTabs.offsetWidth,
+    };
+  }
+
+  function placeCoverGrid(growth, cardsChanged = false) {
+    if (!coverGrid) return;
+    const { cards, widths, columns, first, end, pitch, headerHeight, tabsWidth, bottom } = coverGrid;
+    const extra = Math.max(0, Math.floor((growth + 0.5) / pitch));
+    if (!cardsChanged && coverGrid.extra === extra) return;
+    coverGrid.extra = extra;
+    libraryList.dataset.hoverGrid = '';
+    panels.library.style.setProperty('--hover-library-columns', [...widths, ...Array(extra).fill(widths[0])].join(' '));
+    panels.library.style.setProperty('--hover-library-header', headerHeight + 'px');
+    panels.library.style.setProperty('--hover-library-tabs-width', tabsWidth + 'px');
+    panels.library.style.setProperty('--hover-library-bottom', bottom + 'px');
+    const fixed = Math.min(end * columns, cards.length);
+    const extraCards = Math.min((end - first) * extra, cards.length - fixed);
+    function place(card, row, column) {
+      card.style.setProperty('--hover-cover-row', String(row + 1));
+      card.style.setProperty('--hover-cover-column', String(column + 1));
     }
-    return growth;
+    // Keep the compact grid through the last visible row and fill the new column from the following items.
+    for (let index = 0; index < fixed; index++) {
+      place(cards[index], Math.floor(index / columns), index % columns);
+    }
+    for (let index = 0; index < extraCards; index++) {
+      place(cards[fixed + index], first + Math.floor(index / extra), columns + index % extra);
+    }
+    const start = fixed + extraCards;
+    for (let index = start; index < cards.length; index++) {
+      const offset = index - start;
+      place(cards[index], end + Math.floor(offset / (columns + extra)), offset % (columns + extra));
+    }
+  }
+
+  function unfreezeCoverGrid() {
+    clearTimeout(coverGridRelease);
+    coverGridRelease = undefined;
+    if (!coverGrid) return;
+    delete libraryList.dataset.hoverGrid;
+    panels.library.style.removeProperty('--hover-library-columns');
+    panels.library.style.removeProperty('--hover-library-header');
+    panels.library.style.removeProperty('--hover-library-tabs-width');
+    panels.library.style.removeProperty('--hover-library-bottom');
+    for (const card of coverGrid.cards) {
+      card.style.removeProperty('--hover-cover-row');
+      card.style.removeProperty('--hover-cover-column');
+    }
+    coverGrid = undefined;
   }
 
   function visitSplits(element, run) {
@@ -256,7 +311,7 @@ export function setupPanels(workspace, leftHandle, rightHandle, documents) {
     visitSplits(branch.second, run);
   }
 
-  function applyHoverLayout() {
+  function applyHoverLayout(keepCoversDuringCollapse = false) {
     workspace.toggleAttribute('data-hover-panels', hoverSetting.checked);
     if (!sizeMenu.hidden) return;
     const geometry = hoverSetting.checked && canExpand(hoverPanel) && horizontalLayout(hoverPanel);
@@ -270,16 +325,22 @@ export function setupPanels(workspace, leftHandle, rightHandle, documents) {
       return first + second + dividerSize;
     }
     if (geometry) {
+      clearTimeout(coverGridRelease);
+      coverGridRelease = undefined;
       const { root, side, center, lanes } = geometry;
       const base = lanes.get(side);
       const centerWidth = lanes.get(center);
-      const libraryWidth = lanes.get(panels.library) || panels.library.offsetWidth;
-      const desired = expandedSizes[hoverPanel] ?? base + coverGrowth(libraryWidth);
+      coverGrid ||= captureCoverGrid();
+      const desired = expandedSizes.library ?? base + (coverGrid?.pitch || Number(coverSize.value) + 26);
       const growth = Math.max(0, Math.min(desired - base, centerWidth - 170));
+      placeCoverGrid(growth);
       lanes.set(side, base + growth);
       lanes.set(center, centerWidth - growth);
       apply(root);
-    }
+    } else if (coverGrid && keepCoversDuringCollapse && motionEnabled()
+        && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      coverGridRelease ??= setTimeout(unfreezeCoverGrid, 210);
+    } else unfreezeCoverGrid();
     visitSplits(workspace.firstElementChild, (element, branch) => {
       if (branch.axis !== 'x') return;
       const ratio = ratios.get(element);
@@ -289,10 +350,10 @@ export function setupPanels(workspace, leftHandle, rightHandle, documents) {
     });
   }
 
-  function clearHoverLayout() {
+  function clearHoverLayout(keepCoversDuringCollapse = false) {
     clearTimeout(hoverTimer);
     hoverPanel = pendingHover = undefined;
-    applyHoverLayout();
+    applyHoverLayout(keepCoversDuringCollapse === true);
   }
 
   function closeSizeMenu(focus = false) {
@@ -316,7 +377,7 @@ export function setupPanels(workspace, leftHandle, rightHandle, documents) {
   }, true);
 
   hoverSetting.addEventListener('change', () => {
-    localStorage.setItem('hover-panels', String(hoverSetting.checked));
+    preferences.setItem('hover-panels', String(hoverSetting.checked));
     clearHoverLayout();
   });
   workspace.addEventListener('pointermove', event => {
@@ -334,14 +395,14 @@ export function setupPanels(workspace, leftHandle, rightHandle, documents) {
     if (eligible === hoverPanel) return;
     hoverTimer = setTimeout(() => {
       hoverPanel = eligible;
-      applyHoverLayout();
+      applyHoverLayout(!eligible);
     }, 140);
   });
   workspace.addEventListener('pointerleave', () => {
-    if (sizeMenu.hidden && !workspace.hasAttribute('data-hover-resizing')) clearHoverLayout();
+    if (sizeMenu.hidden && !workspace.hasAttribute('data-hover-resizing')) clearHoverLayout(true);
   });
   document.addEventListener('pointermove', event => {
-    if (hoverPanel && !event.buttons && !workspace.contains(event.target) && sizeMenu.hidden) clearHoverLayout();
+    if (hoverPanel && !event.buttons && !workspace.contains(event.target) && sizeMenu.hidden) clearHoverLayout(true);
   });
   workspace.addEventListener('pointerdown', () => {
     clearTimeout(hoverTimer);
@@ -353,13 +414,17 @@ export function setupPanels(workspace, leftHandle, rightHandle, documents) {
     clearHoverLayout();
   });
   document.addEventListener('fullscreenchange', clearHoverLayout);
-  new ResizeObserver(applyHoverLayout).observe(workspace);
-  const hoverInputs = new MutationObserver(() => {
-    if (hoverPanel && !canExpand(hoverPanel)) clearHoverLayout();
-    else if (hoverPanel) applyHoverLayout();
+  new ResizeObserver(() => clearHoverLayout()).observe(workspace);
+  const hoverInputs = new MutationObserver(records => {
+    if (!hoverPanel && !coverGrid) return;
+    if (!canExpand(hoverPanel) || records.some(record => record.type === 'attributes')) {
+      clearHoverLayout();
+    } else if (coverGrid) {
+      coverGrid.cards = coverCards();
+      placeCoverGrid(coverGrid.extra * coverGrid.pitch, true);
+    }
   });
-  hoverInputs.observe(queueContent, { attributeFilter: ['hidden'] });
-  hoverInputs.observe(libraryList, { attributeFilter: ['style', 'data-view'] });
+  hoverInputs.observe(libraryList, { attributeFilter: ['style', 'data-view'], childList: true });
   const clampRatio = value => Math.max(.12, Math.min(.88, value));
 
   function render(tree, visible, afterMount) {
@@ -498,13 +563,13 @@ export function setupPanels(workspace, leftHandle, rightHandle, documents) {
       sizeMenu.style.top = Math.max(4, Math.min(event.clientY, innerHeight - sizeMenu.offsetHeight - 4)) + 'px';
       rememberNormal.onclick = () => {
         savedSizes[sizeKey] = normalSize;
-        localStorage.setItem('dock-default-sizes', JSON.stringify(savedSizes));
+        preferences.setItem('dock-default-sizes', JSON.stringify(savedSizes));
         closeSizeMenu(true);
       };
       rememberExpanded.onclick = () => {
         if (!side) return;
         savedExpanded[side] = expandedSizes[side] = expandedSize;
-        localStorage.setItem('dock-hover-sizes', JSON.stringify(savedExpanded));
+        preferences.setItem('dock-hover-sizes', JSON.stringify(savedExpanded));
         closeSizeMenu(true);
       };
       rememberNormal.focus({ preventScroll: true });
@@ -521,7 +586,7 @@ export function setupPanels(workspace, leftHandle, rightHandle, documents) {
       const start = tree.ratio;
       const target = Number.isFinite(saved) ? saved / Math.max(1, extent()) : .5;
       const resize = resizeFromCurrentLayout();
-      if (!motionEnabled('Panels')) {
+      if (!motionEnabled()) {
         resize(target);
         save();
         return;

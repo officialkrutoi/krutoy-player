@@ -31,11 +31,10 @@ export function mergePeerListening(totals, peers, addTime = false) {
   return changed;
 }
 
-export function setupListening(native, render) {
+export function setupListening(native, render, observe) {
   const totals = new Map();
   let pending = new Map();
-  let saving = false;
-  let session;
+  let saving;
 
   function add(target, track, seconds, plays) {
     const key = track.path.toLowerCase();
@@ -48,24 +47,36 @@ export function setupListening(native, render) {
   const loaded = native?.core.invoke('read_track_stats').then(saved => {
     for (const [path, item] of Object.entries(saved)) add(totals, { path, ...item }, item.seconds, item.plays);
     render(true);
+    return saved;
   }).catch(console.warn);
 
-  async function flush() {
-    if (!native || saving || !pending.size) return;
-    saving = true;
+  function flush() {
+    if (saving) return saving.then(success => success && flush());
+    if (!native || !pending.size) return Promise.resolve(true);
     const changes = pending;
     pending = new Map();
-    try {
-      await loaded;
-      await native.core.invoke('save_track_stats', { changes: Object.fromEntries(changes) });
-    } catch (error) {
+    saving = loaded.then(() => native.core.invoke('save_track_stats', { changes: Object.fromEntries(changes) }))
+      .then(() => true).catch(error => {
       for (const [path, item] of changes) add(pending, { path, ...item }, item.seconds, item.plays);
       console.warn('Статистика прослушивания:', error);
-    } finally {
-      saving = false;
-    }
+      return false;
+    }).finally(() => { saving = undefined; });
+    return saving;
   }
 
+  const sampler = createListeningSampler((track, seconds, plays, interval) => {
+    add(totals, track, seconds, plays);
+    add(pending, track, seconds, plays);
+    observe?.(track, seconds, plays, interval);
+    render();
+  });
+  setInterval(flush, 5000);
+  window.addEventListener('pagehide', flush);
+  return { ...sampler, totals, flush, loaded };
+}
+
+export function createListeningSampler(record) {
+  let session;
   function sample(element) {
     if (!session || session.element !== element) return;
     const now = performance.now();
@@ -74,32 +85,32 @@ export function setupListening(native, render) {
     const elapsed = (now - session.time) / 1000;
     session.position = position;
     session.time = now;
-    if (element.seeking || delta <= 0 || delta > elapsed * element.playbackRate + 0.5) return;
-    const seconds = delta / element.playbackRate;
+    const rate = element.playbackRate;
+    if (element.seeking || !Number.isFinite(rate) || rate <= 0 || delta <= 0 || delta > elapsed * rate + 0.5) return;
+    const seconds = delta / rate;
     session.seconds += seconds;
     const threshold = Math.min(30, Number.isFinite(element.duration) ? element.duration / 2 : 30);
     const play = !session.counted && session.seconds >= threshold;
     if (play) session.counted = true;
-    add(totals, session.track, seconds, Number(play));
-    add(pending, session.track, seconds, Number(play));
-    render();
+    const endAt = Date.now();
+    record(session.track, seconds, Number(play), {
+      startAt: endAt - Math.min(elapsed, seconds) * 1000, endAt, span: session.span,
+    });
   }
 
   function resetPosition(element) {
     if (session?.element !== element) return;
     session.position = element.currentTime;
     session.time = performance.now();
+    session.span = Symbol();
   }
 
-  setInterval(flush, 5000);
-  window.addEventListener('pagehide', flush);
   return {
-    totals,
-    flush,
     sample,
     resetPosition,
-    start(track, element) {
-      session = { track, element, position: 0, time: performance.now(), seconds: 0, counted: false };
+    start(track, element, position = 0) {
+      session = { track, element, position, time: performance.now(), seconds: 0, counted: false, span: Symbol() };
     },
+    clear() { session = undefined; },
   };
 }

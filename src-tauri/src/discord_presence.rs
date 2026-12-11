@@ -14,8 +14,10 @@ use windows::{
     core::{w, PCWSTR},
     Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ},
 };
+use crate::discord_voice::{is_snowflake, read_discord_credential, remove_discord_credential, write_discord_credential};
 
 const PLAYER_APPLICATION_ID: &str = "1578518058916511756";
+const VOICE_VOLUME_CREDENTIAL: PCWSTR = w!("Krutoy Player/Discord voice volume");
 static PRESENCE: Mutex<[Option<Bridge>; 2]> = Mutex::new([None, None]);
 
 #[derive(Deserialize, Serialize)]
@@ -156,11 +158,19 @@ impl Bridge {
         bridge.input = bridge.child.stdin.take();
         let output = bridge.child.stdout.take().ok_or("Discord не запустился.")?;
         let id = bridge.client_id.clone();
+        if id == PLAYER_APPLICATION_ID {
+            if let Ok(Some(value)) = read_discord_credential::<Value>(VOICE_VOLUME_CREDENTIAL) {
+                bridge.send(&json!({"voiceCredential": value}))?;
+            }
+        }
         thread::spawn(move || {
             for line in BufReader::new(output).lines().map_while(Result::ok) {
                 if line == "waiting" {
                     if let Ok(mut user) = desktop_user.lock() {
                         *user = None;
+                    }
+                    if id == PLAYER_APPLICATION_ID {
+                        let _ = window.emit("discord-desktop-account", Option::<String>::None);
                     }
                 }
                 if matches!(
@@ -170,8 +180,27 @@ impl Bridge {
                     let _ = window.emit("discord-presence-status", (&id, line));
                 } else if let Ok(value) = serde_json::from_str::<Value>(&line) {
                     if value["type"] == "account" {
+                        let account = value["userId"].as_str().filter(|id| is_snowflake(id)).map(str::to_owned);
                         if let Ok(mut user) = desktop_user.lock() {
-                            *user = value["userId"].as_str().map(str::to_owned);
+                            *user = account.clone();
+                        }
+                        if id == PLAYER_APPLICATION_ID {
+                            let _ = window.emit("discord-desktop-account", account);
+                        }
+                        continue;
+                    }
+                    if value["type"] == "voice-credential" {
+                        let credential = &value["value"];
+                        if id == PLAYER_APPLICATION_ID && credential.is_object() {
+                            let _ = write_discord_credential(VOICE_VOLUME_CREDENTIAL, credential);
+                        } else if id == PLAYER_APPLICATION_ID && credential.is_null() {
+                            let _ = remove_discord_credential(VOICE_VOLUME_CREDENTIAL);
+                        }
+                        continue;
+                    }
+                    if value["type"] == "voice-volume" {
+                        if id == PLAYER_APPLICATION_ID {
+                            let _ = window.emit("discord-voice-volume", value);
                         }
                         continue;
                     }
@@ -183,6 +212,9 @@ impl Bridge {
             }
             if let Ok(mut user) = desktop_user.lock() {
                 *user = None;
+            }
+            if id == PLAYER_APPLICATION_ID {
+                let _ = window.emit("discord-desktop-account", Option::<String>::None);
             }
         });
         Ok(bridge)
@@ -352,4 +384,40 @@ pub async fn discord_room_reply(
     })
     .await
     .map_err(|_| "Не удалось ответить в Discord.")?
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum VoiceVolumeAction {
+    Authorize,
+    Target { bot_id: Option<String>, channel_id: Option<String> },
+    Set { bot_id: String, volume: Option<u8>, mute: Option<bool> },
+}
+
+#[tauri::command]
+pub async fn discord_voice_volume(window: WebviewWindow, action: VoiceVolumeAction) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Громкость Discord доступна в главном окне.".into());
+    }
+    match &action {
+        VoiceVolumeAction::Target { bot_id, channel_id }
+            if bot_id.is_some() != channel_id.is_some() || bot_id.as_deref().is_some_and(|id| !is_snowflake(id))
+                || channel_id.as_deref().is_some_and(|id| !is_snowflake(id)) =>
+        {
+            return Err("Не удалось определить бота и канал Discord.".into());
+        }
+        VoiceVolumeAction::Set { bot_id, volume, .. }
+            if !is_snowflake(bot_id) || volume.is_some_and(|level| level > 200) =>
+        {
+            return Err("Проверь бота и значение громкости Discord.".into());
+        }
+        _ => {}
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut state = PRESENCE.lock().map_err(|_| "Связь с Discord недоступна.")?;
+        state[0].as_mut().ok_or("Открой настольный Discord.")?
+            .send(&json!({"voiceVolume": action}))
+    })
+    .await
+    .map_err(|_| "Не удалось отправить настройки в Discord.")?
 }

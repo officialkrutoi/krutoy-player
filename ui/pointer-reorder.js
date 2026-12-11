@@ -6,12 +6,11 @@ export const queueTrackKey = (title, artist) => JSON.stringify([title, artist ||
 const animatedRows = queueRowSelector + ', [data-room-pending-entry], .queue-current, .track-history-row, .queue-insert-preview, .queue-preview-row';
 const animationId = row => queueRowId(row) ?? row.dataset.roomPendingEntry;
 const animations = new WeakMap();
-const allowedMotion = category => motionEnabled(category) && !matchMedia('(prefers-reduced-motion: reduce)').matches;
-const dragMotion = () => allowedMotion('Drag');
+const dragMotion = () => motionEnabled() && !matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 export function animateQueueChange(content, change) {
   const drag = dragMotion();
-  const playback = allowedMotion('Panels');
+  const playback = dragMotion();
   if ((!drag && !playback) || content.hidden || !content.childElementCount) return change();
   const pane = content.closest('.now-panel');
   function visibleRows(captureMotion = false) {
@@ -93,7 +92,7 @@ export function reorderQueueRow(row, content, { picked, drop, loadMore }) {
   row.setAttribute('data-queue-reorderable', '');
   row.addEventListener('pointerdown', event => {
     if (event.button !== 0 || !event.isPrimary || event.ctrlKey || event.shiftKey
-        || event.target.closest('.queue-row-actions')) return;
+        || event.target.closest('.queue-row-actions, [data-queue-link]')) return;
     const doc = row.ownerDocument;
     const { pointerId, clientX, clientY } = event;
     const controller = new AbortController();

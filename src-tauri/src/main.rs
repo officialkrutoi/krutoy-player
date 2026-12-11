@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio_session;
+mod database;
 mod desktop_features;
 mod discord_presence;
 mod discord_voice;
@@ -17,7 +18,7 @@ use lofty::{
 use matroska_demuxer::MatroskaFile;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{hash_map::DefaultHasher, HashMap},
+    collections::{hash_map::DefaultHasher, HashMap, HashSet},
     fs,
     hash::{Hash, Hasher},
     io::BufReader,
@@ -204,13 +205,11 @@ fn inspect(path: &Path, video: bool, matroska: bool, cache: Option<&Path>) -> Tr
         cover,
         artwork_key: None,
         genre: tag
-            .and_then(|tag| tag.genre())
-            .unwrap_or_default()
-            .into_owned(),
+            .map(|tag| tag.get_strings(&ItemKey::Genre).collect::<Vec<_>>().join("; "))
+            .unwrap_or_default(),
         mood: tag
-            .and_then(|tag| tag.get_string(&ItemKey::Mood))
-            .unwrap_or_default()
-            .to_owned(),
+            .map(|tag| tag.get_strings(&ItemKey::Mood).collect::<Vec<_>>().join("; "))
+            .unwrap_or_default(),
         file_date: 0,
     };
     if matroska {
@@ -299,17 +298,10 @@ fn scan(app: &AppHandle, roots: Vec<String>, force: bool, request: u32) -> Libra
                     .allow_directory(path, false)
                     .is_ok()
         });
-    let index = cache
-        .as_ref()
-        .map(|path| path.with_file_name("library-index-v4.json"));
-    let mut previous: HashMap<String, IndexedTrack> = index
-        .as_ref()
-        .and_then(|path| fs::read(path).ok())
-        .and_then(|data| serde_json::from_slice(&data).ok())
-        .unwrap_or_default();
-    let mut next = HashMap::new();
+    let mut previous = database::read_library_cache(app).unwrap_or_default();
+    let mut seen = HashSet::new();
+    let mut changed = Vec::new();
     let mut artwork_keys = HashMap::new();
-    let mut index_changed = force;
     let mut scanned_roots = Vec::new();
     let mut library = Library {
         tracks: Vec::new(),
@@ -363,7 +355,7 @@ fn scan(app: &AppHandle, roots: Vec<String>, force: bool, request: u32) -> Libra
                 .to_ascii_lowercase();
             let Some(video) = media::media_type(path) else { continue; };
             let key = path_string(path).to_lowercase();
-            if next.contains_key(&key) {
+            if seen.contains(&key) {
                 continue;
             }
             let Ok(metadata) = entry.metadata() else {
@@ -376,27 +368,25 @@ fn scan(app: &AppHandle, roots: Vec<String>, force: bool, request: u32) -> Libra
                 .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
                 .unwrap_or_default();
             let size = metadata.len();
-            let mut entry = previous
+            let cached = previous
                 .remove(&key)
                 .filter(|entry| {
                     !force
                         && !modified.is_zero()
                         && entry.modified == modified
                         && entry.size == size
-                })
-                .unwrap_or_else(|| {
-                    index_changed = true;
-                    IndexedTrack {
-                        modified,
-                        size,
-                        track: inspect(
-                            path,
-                            video,
-                            extension == "mkv" || extension == "webm",
-                            cache.as_deref(),
-                        ),
-                    }
                 });
+            let needs_write = cached.is_none();
+            let mut entry = cached.unwrap_or_else(|| IndexedTrack {
+                modified,
+                size,
+                track: inspect(
+                    path,
+                    video,
+                    extension == "mkv" || extension == "webm",
+                    cache.as_deref(),
+                ),
+            });
             entry.track.file_date = metadata
                 .created()
                 .or_else(|_| metadata.modified())
@@ -412,29 +402,20 @@ fn scan(app: &AppHandle, roots: Vec<String>, force: bool, request: u32) -> Libra
                     .clone();
             }
             library.tracks.push(track);
-            next.insert(key, entry);
+            if needs_write {
+                changed.push((key.clone(), entry));
+            }
+            seen.insert(key);
         }
         if library.skipped == skipped_before {
             scanned_roots.push(PathBuf::from(path_string(&folder).to_lowercase()));
         }
     }
     progress("index", "", total, checked, library.tracks.len(), library.skipped);
-    let remaining = previous.len();
-    previous.retain(|key, _| {
-        !scanned_roots
-            .iter()
-            .any(|root| Path::new(key).starts_with(root))
-    });
-    index_changed |= previous.len() != remaining;
-    if let Some(index) = index.filter(|_| index_changed) {
-        next.extend(previous);
-        let temp = index.with_extension(format!("{}.tmp", std::process::id()));
-        if let Ok(bytes) = serde_json::to_vec(&next) {
-            if fs::write(&temp, bytes).is_ok() && fs::rename(&temp, index).is_err() {
-                let _ = fs::remove_file(temp);
-            }
-        }
-    }
+    let removed = previous.into_keys().filter(|key| {
+        scanned_roots.iter().any(|root| Path::new(key).starts_with(root))
+    }).collect();
+    let _ = database::write_library_cache(app, changed, removed);
     library
 }
 
@@ -624,7 +605,7 @@ fn main() {
             Ok(())
         })
         .manage(waveform::WaveformJobs::default())
-        .manage(desktop_features::ListeningStats::default())
+        .manage(database::ProfileDatabase::default())
         .manage(desktop_features::TrayPreferences::default())
         .manage(desktop_features::DockVisibility::default())
         .on_window_event(|window, event| {
@@ -682,6 +663,7 @@ fn main() {
             close_panel_window,
             discord_presence::discord_presence_update,
             discord_presence::discord_room_reply,
+            discord_presence::discord_voice_volume,
             discord_voice::discord_bot_configure,
             discord_voice::discord_bot_icon,
             discord_voice::discord_voice_resolve_invite,
@@ -702,8 +684,20 @@ fn main() {
             desktop_features::hide_track_popup,
             desktop_features::popup_transport,
             desktop_features::popup_volume,
-            desktop_features::read_track_stats,
-            desktop_features::save_track_stats,
+            database::read_player_profile,
+            database::import_player_preferences,
+            database::save_player_preferences,
+            database::read_track_stats,
+            database::save_track_stats,
+            database::journal::import_listening_journal,
+            database::journal::save_listening_journal,
+            database::journal::read_listening_spans,
+            database::journal::read_listening_moods,
+            database::recap::import_yearly_recaps,
+            database::recap::save_recap_years,
+            database::recap::read_recap_year,
+            database::recap::read_recap_archive,
+            database::recap::seed_recap_archive,
             index_translations,
             select_folders,
             media::import_media_files,
@@ -715,7 +709,8 @@ fn main() {
             filter_folders,
             set_fullscreen,
             waveform::album_waveforms,
-            waveform::track_waveform
+            waveform::track_waveform,
+            waveform::recap_accents
         ])
         .run(tauri::generate_context!())
         .expect("could not launch Крутой Player");

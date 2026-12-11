@@ -1,3 +1,4 @@
+import { preferences } from './profile-storage.js';
 let hideTimer;
 let firstDeadline = 0;
 let hovered = false;
@@ -9,15 +10,15 @@ const percent = document.getElementById('popup-percent');
 const play = document.getElementById('popup-play');
 
 function syncControls() {
-  const playing = localStorage.getItem('popup-playing') === 'true';
-  const guest = localStorage.getItem('popup-room-guest') === 'true';
+  const playing = preferences.getItem('popup-playing') === 'true';
+  const guest = preferences.getItem('popup-room-guest') === 'true';
   let navigation;
-  try { navigation = JSON.parse(localStorage.getItem('popup-room-navigation')); } catch {}
+  try { navigation = JSON.parse(preferences.getItem('popup-room-navigation')); } catch {}
   for (const control of document.querySelectorAll('[data-direction]:not([data-direction="play"])')) {
     control.disabled = guest && !navigation?.[control.dataset.direction];
   }
   let room;
-  try { room = JSON.parse(localStorage.getItem('popup-room-status')); } catch {}
+  try { room = JSON.parse(preferences.getItem('popup-room-status')); } catch {}
   document.getElementById('popup-caption').textContent = senderName ? 'Транслирует ' + senderName : room ? 'Комната · ' + (room.hostName || 'Ведущий') : 'Сейчас играет';
   const listeners = document.getElementById('popup-listeners');
   listeners.hidden = !room;
@@ -26,12 +27,16 @@ function syncControls() {
   play.title = playing ? 'Пауза' : 'Воспроизвести';
   play.setAttribute('aria-label', play.title);
   if (!volume.matches(':active') && pendingVolume === undefined) {
-    volume.value = Math.round(Number(localStorage.getItem('volume') ?? 0.8) * 100);
+    let output;
+    try { output = JSON.parse(preferences.getItem('popup-volume-state')); } catch {}
+    volume.max = output?.max === 200 ? 200 : 100;
+    volume.value = output?.value ?? Math.round(Number(preferences.getItem('volume') ?? 0.8) * 100);
+    volume.title = output?.caption || 'Громкость';
     percent.textContent = volume.value + '%';
   }
 }
 window.addEventListener('storage', event => {
-  if (['popup-playing', 'popup-room-guest', 'popup-room-status', 'popup-room-navigation', 'volume'].includes(event.key)) syncControls();
+  if (['popup-playing', 'popup-room-guest', 'popup-room-status', 'popup-room-navigation', 'popup-volume-state', 'volume'].includes(event.key)) syncControls();
 });
 volume.addEventListener('input', () => { percent.textContent = volume.value + '%'; });
 function sendVolume() {
@@ -50,7 +55,7 @@ volume.addEventListener('change', sendVolume);
 document.addEventListener('wheel', event => {
   if (!event.deltaY) return;
   event.preventDefault();
-  volume.value = Math.max(0, Math.min(100, Number(volume.value) - Math.sign(event.deltaY) * (event.ctrlKey ? 1 : 5)));
+  volume.value = Math.max(0, Math.min(Number(volume.max), Number(volume.value) - Math.sign(event.deltaY) * (event.ctrlKey ? 1 : 5)));
   percent.textContent = volume.value + '%';
   pendingVolume = Number(volume.value);
   clearTimeout(volumeTimer);

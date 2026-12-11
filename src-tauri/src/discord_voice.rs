@@ -32,7 +32,7 @@ struct Credential {
 }
 
 struct VoiceWorker {
-    id: String,
+    broadcast: Option<String>,
     child: Child,
     input: Option<ChildStdin>,
 }
@@ -60,9 +60,15 @@ fn main_window(window: &WebviewWindow) -> Result<(), String> {
 }
 
 fn credential() -> Result<Option<Credential>, String> {
+    read_discord_credential(CREDENTIAL_NAME)
+}
+
+pub(crate) fn read_discord_credential<T: serde::de::DeserializeOwned>(
+    key: windows::core::PCWSTR,
+) -> Result<Option<T>, String> {
     let mut raw = ptr::null_mut::<CREDENTIALW>();
     unsafe {
-        if let Err(error) = CredReadW(CREDENTIAL_NAME, CRED_TYPE_GENERIC, None, &mut raw) {
+        if let Err(error) = CredReadW(key, CRED_TYPE_GENERIC, None, &mut raw) {
             if error.code() == ERROR_NOT_FOUND.to_hresult() {
                 return Ok(None);
             }
@@ -81,18 +87,34 @@ fn credential() -> Result<Option<Credential>, String> {
     }
 }
 
-fn save_credential(value: Credential) -> Result<(), String> {
+fn save_credential(value: &Credential) -> Result<(), String> {
+    write_discord_credential(CREDENTIAL_NAME, value)
+}
+
+pub(crate) fn write_discord_credential(
+    key: windows::core::PCWSTR,
+    value: &impl Serialize,
+) -> Result<(), String> {
     let mut content =
-        serde_json::to_vec(&value).map_err(|_| "Не удалось подготовить токен бота.")?;
+        serde_json::to_vec(value).map_err(|_| "Не удалось подготовить токен бота.")?;
     let info = CREDENTIALW {
         Type: CRED_TYPE_GENERIC,
-        TargetName: PWSTR(CREDENTIAL_NAME.as_ptr().cast_mut()),
+        TargetName: PWSTR(key.as_ptr().cast_mut()),
         CredentialBlob: content.as_mut_ptr(),
         CredentialBlobSize: content.len() as u32,
         Persist: CRED_PERSIST_LOCAL_MACHINE,
         ..Default::default()
     };
     unsafe { CredWriteW(&info, 0) }.map_err(|_| "Не удалось сохранить токен в Windows.".into())
+}
+
+pub(crate) fn remove_discord_credential(key: windows::core::PCWSTR) -> Result<(), String> {
+    if let Err(error) = unsafe { CredDeleteW(key, CRED_TYPE_GENERIC, None) } {
+        if error.code() != ERROR_NOT_FOUND.to_hresult() {
+            return Err("Не удалось удалить токен из Windows.".into());
+        }
+    }
+    Ok(())
 }
 
 fn worker(mode: &str) -> Result<Command, String> {
@@ -120,7 +142,7 @@ fn run(mode: &str, data: Value) -> Result<Value, String> {
         .spawn()
         .map_err(|_| "Не удалось запустить компонент Discord.")?;
     let mut child = VoiceWorker {
-        id: String::new(),
+        broadcast: None,
         child,
         input: None,
     };
@@ -153,10 +175,67 @@ fn run(mode: &str, data: Value) -> Result<Value, String> {
     Ok(result)
 }
 
-fn is_snowflake(value: &str) -> bool {
+pub(crate) fn is_snowflake(value: &str) -> bool {
     (17..=20).contains(&value.len())
         && value.bytes().all(|byte| byte.is_ascii_digit())
         && value.parse::<u64>().is_ok_and(|id| id > 0)
+}
+
+fn voice_worker<'a>(
+    state: &'a mut Option<VoiceWorker>,
+    window: WebviewWindow,
+    token: &str,
+) -> Result<&'a mut VoiceWorker, String> {
+    if !state.as_mut().is_some_and(|active| matches!(active.child.try_wait(), Ok(None))) {
+        state.take();
+        let child = worker("gateway")?.spawn().map_err(|_| "Не удалось запустить Discord-бота.")?;
+        let mut active = VoiceWorker { broadcast: None, child, input: None };
+        active.input = active.child.stdin.take();
+        let output = active.child.stdout.take().ok_or("Бот Discord не запустился.")?;
+        send(active.input.as_mut().ok_or("Бот Discord не запустился.")?, &json!({ "token": token }))?;
+        let pid = active.child.id();
+        thread::spawn(move || {
+            let mut failed = false;
+            for line in BufReader::new(output).lines().map_while(Result::ok) {
+                let Ok(status) = serde_json::from_str::<Value>(&line) else { continue; };
+                if let Some(sample) = status["listening"].as_object() {
+                    let _ = window.emit("discord-voice-listening", sample);
+                    continue;
+                }
+                if let (Some(id), Some(output)) = (status["id"].as_str(), status["output"].as_object()) {
+                    let _ = window.emit("discord-voice-output", (id, output));
+                    continue;
+                }
+                let Some(message) = status["message"].as_str() else { continue; };
+                if let Some(phase) = status["bot"].as_str() {
+                    failed |= phase == "error";
+                    let _ = window.emit("discord-bot-status", (phase, message));
+                    continue;
+                }
+                let Some(id) = status["id"].as_str() else { continue; };
+                if let Some(request) = status["inviteRequest"].as_str() {
+                    let _ = window.emit("discord-voice-invite-result", (id, request, message));
+                } else if let Some(phase) = status["phase"].as_str() {
+                    let _ = window.emit("discord-voice-status", (id, phase, message, &status["channel"]));
+                }
+            }
+            let Ok(voice) = VOICE.lock() else { return; };
+            if let Some(active) = voice.as_ref().filter(|active| active.child.id() == pid) {
+                if let Some(id) = active.broadcast.as_deref() {
+                    let _ = window.emit("discord-voice-status", (id, "closed", "Трансляция в Discord остановлена."));
+                }
+                if !failed { let _ = window.emit("discord-bot-status", ("offline", "Бот отключён.")); }
+            }
+        });
+        *state = Some(active);
+    }
+    state.as_mut().ok_or_else(|| "Не удалось запустить Discord-бота.".into())
+}
+
+fn keep_bot_online(window: WebviewWindow, credential: &Credential) -> Result<(), String> {
+    let mut voice = VOICE.lock().map_err(|_| "Бот Discord недоступен.")?;
+    voice_worker(&mut voice, window, &credential.token)?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -167,16 +246,14 @@ pub async fn discord_bot_configure(
     main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let Some(token) = token else {
-            return Ok(credential()?.map(|value| value.app_id));
+            let Some(saved) = credential()? else { return Ok(None); };
+            keep_bot_online(window, &saved)?;
+            return Ok(Some(saved.app_id));
         };
         let token = token.trim();
         if token.is_empty() {
             close();
-            if let Err(error) = unsafe { CredDeleteW(CREDENTIAL_NAME, CRED_TYPE_GENERIC, None) } {
-                if error.code() != ERROR_NOT_FOUND.to_hresult() {
-                    return Err("Не удалось удалить токен бота из Windows.".into());
-                }
-            }
+            remove_discord_credential(CREDENTIAL_NAME)?;
             return Ok(None);
         }
         if !(30..=512).contains(&token.len())
@@ -192,11 +269,15 @@ pub async fn discord_bot_configure(
             .filter(|id| is_snowflake(id))
             .ok_or("Не удалось определить приложение Discord.")?
             .to_owned();
-        save_credential(Credential {
+        let changed = !credential()?.is_some_and(|saved| saved.token == token);
+        let saved = Credential {
             token: token.to_owned(),
-            app_id: app_id.clone(),
-        })?;
-        Ok(Some(app_id))
+            app_id,
+        };
+        save_credential(&saved)?;
+        if changed { close(); }
+        keep_bot_online(window, &saved)?;
+        Ok(Some(saved.app_id))
     })
     .await
     .map_err(|_| "Не удалось сохранить настройки Discord.")?
@@ -328,47 +409,23 @@ pub async fn discord_voice_start(window: WebviewWindow, target: VoiceTarget) -> 
         };
         let ffmpeg = crate::waveform::ffmpeg().ok_or("Для звука в Discord нужен FFmpeg из папки сборки.")?;
         let mut voice = VOICE.lock().map_err(|_| "Не удалось запустить бота Discord.")?;
-        voice.take();
-        let child = worker("broadcast")?.spawn().map_err(|_| "Не удалось запустить Discord-бота.")?;
-        let mut active = VoiceWorker { id: target.id, child, input: None };
-        active.input = active.child.stdin.take();
-        let output = active.child.stdout.take().ok_or("Бот Discord не запустился.")?;
-        send(active.input.as_mut().ok_or("Бот Discord не запустился.")?, &json!({
-            "token": credential.token, "channel": target.channel, "userId": user_id, "ffmpeg": ffmpeg,
-            "listening": target.listening,
-        }))?;
-        let id = active.id.clone();
-        thread::spawn(move || {
-            let mut failed = false;
-            for line in BufReader::new(output).lines().map_while(Result::ok) {
-                let Ok(status) = serde_json::from_str::<Value>(&line) else { continue; };
-                if let Some(sample) = status["listening"].as_object() {
-                    let _ = window.emit("discord-voice-listening", sample);
-                    continue;
-                }
-                let Some(message) = status["message"].as_str() else { continue; };
-                if let Some(request) = status["inviteRequest"].as_str() {
-                    let _ = window.emit("discord-voice-invite-result", (&id, request, message));
-                    continue;
-                }
-                let Some(phase) = status["phase"].as_str() else { continue; };
-                if phase == "error" { failed = true; }
-                let _ = window.emit("discord-voice-status", (&id, phase, message));
-            }
-            if !failed { let _ = window.emit("discord-voice-status", (&id, "closed", "Трансляция в Discord остановлена.")); }
-        });
-        *voice = Some(active);
+        let active = voice_worker(&mut voice, window, &credential.token)?;
+        send(active.input.as_mut().ok_or("Бот Discord не запустился.")?, &json!({ "start": {
+            "id": target.id, "channel": target.channel, "userId": user_id, "ffmpeg": ffmpeg, "listening": target.listening,
+        }}))?;
+        active.broadcast = Some(target.id);
         Ok(())
     }).await.map_err(|_| "Не удалось запустить бота Discord.")?
 }
 
-fn send_to_voice(id: &str, value: &Value) -> Result<(), String> {
+fn send_to_voice(id: &str, mut value: Value) -> Result<(), String> {
     let mut voice = VOICE.lock().map_err(|_| "Бот Discord недоступен.")?;
     let input = voice.as_mut()
-        .filter(|active| active.id == id)
+        .filter(|active| active.broadcast.as_deref() == Some(id))
         .and_then(|active| active.input.as_mut())
         .ok_or("Бот Discord отключён.")?;
-    send(input, value)
+    value["id"] = Value::String(id.to_owned());
+    send(input, &value)
 }
 
 #[tauri::command]
@@ -386,7 +443,7 @@ pub async fn discord_voice_update(
                 || track.position < 0.0
                 || track.duration < 0.0
             {
-                send_to_voice(&id, &json!({ "playback": null }))?;
+                send_to_voice(&id, json!({ "playback": null }))?;
                 return Err("Боту недоступен файл текущего трека.".into());
             }
             if let Some(info) = track.track.as_mut() {
@@ -399,7 +456,7 @@ pub async fn discord_voice_update(
                 info.host_id = presence_text(&info.host_id, "");
             }
         }
-        send_to_voice(&id, &json!({ "playback": source }))
+        send_to_voice(&id, json!({ "playback": source }))
     })
     .await
     .map_err(|_| "Не удалось обновить звук бота.".to_owned())?
@@ -427,7 +484,7 @@ pub async fn discord_voice_invite(
     }
     tauri::async_runtime::spawn_blocking(move || {
         let inviter = crate::discord_presence::desktop_user().filter(|id| is_snowflake(id));
-        send_to_voice(&id, &json!({
+        send_to_voice(&id, json!({
             "invitation": invitation,
             "inviter": inviter,
             "inviteRequest": request,
@@ -447,12 +504,14 @@ pub fn close() {
 pub async fn discord_voice_stop(window: WebviewWindow, id: String) -> Result<(), String> {
     main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
-        if let Ok(mut voice) = VOICE.lock() {
-            if voice.as_ref().is_some_and(|active| active.id == id) {
-                voice.take();
-            }
+        let mut voice = VOICE.lock().map_err(|_| "Бот Discord недоступен.")?;
+        if let Some(active) = voice.as_mut().filter(|active| active.broadcast.as_deref() == Some(id.as_str())) {
+            active.broadcast = None;
+            let input = active.input.as_mut().ok_or("Бот Discord отключён.")?;
+            send(input, &json!({ "id": id, "stop": true }))?;
         }
+        Ok(())
     })
     .await
-    .map_err(|_| "Не удалось остановить бота Discord.".to_owned())
+    .map_err(|_| "Не удалось остановить трансляцию в Discord.".to_owned())?
 }
