@@ -636,8 +636,13 @@ function albumButton(className, album, staysMounted = false, fromArtist = null) 
   const pinKey = staysMounted ? libraryLayoutKey('pins-first') : browsePinKey();
   const displayPin = pinOrderEnabled(pinKey) && albumIsPinned(album);
   control.dataset.pinned = String(displayPin);
-  queueDragSource(control, () => selection.has(control.dataset.selectionKey)
-    ? albums.filter(item => selection.has('album:' + item.id)).flatMap(albumVisibleTracks) : albumVisibleTracks(album));
+  function pickedAlbums() {
+    if (!selection.has(control.dataset.selectionKey) || !selectionScope?.contains(control)) return [album];
+    const byId = new Map(albums.map(item => [item.id, item]));
+    return [...selectionScope.querySelectorAll('[data-album][data-selected=true]')]
+      .map(card => byId.get(card.dataset.album)).filter(Boolean);
+  }
+  queueDragSource(control, () => pickedAlbums().flatMap(albumVisibleTracks));
   if (displayPin) {
     const badge = node('span', 'album-pin-badge');
     badge.title = 'Закреплённый альбом';
@@ -645,8 +650,7 @@ function albumButton(className, album, staysMounted = false, fromArtist = null) 
     control.append(badge);
   }
   control.addEventListener('contextmenu', event => {
-    const group = selection.has(control.dataset.selectionKey)
-      ? albums.filter(item => selection.has('album:' + item.id)) : [album];
+    const group = pickedAlbums();
     const actions = [albumPinAction(group), ...queueActions(group.flatMap(albumVisibleTracks), { resolved: true }), ...playlistActions(group.flatMap(item => item.tracks.map(track => track.path)))];
     if (staysMounted) actions.push(['Выделить', () => selectItem({}, control.parentElement, control.dataset.selectionKey, [])]);
     openContext(event, control, actions);
@@ -742,7 +746,7 @@ document.addEventListener('pointerdown', event => {
   if (event.button !== 0 || event.pointerType !== 'mouse') return;
   const target = event.target;
   if (target.closest('button, input, select, textarea, a, .track-item, .queue-row, .queue-current, .queue-heading, .hero')) return;
-  let scope = target.closest('.search-artist-grid, .track-list, .album-grid, .library-list:not(.playlist-list), #queue-content');
+  let scope = target.closest('.search-artist-grid, .track-list, .album-grid, .library-list, #queue-content');
   if (!scope && target.matches('#main-panel, #browse-content, #browse-content .content, .artist-clips')) {
     const sources = [...target.querySelectorAll('.track-list')].filter(list => list.getClientRects().length);
     scope = sources.find(list => list.getBoundingClientRect().bottom >= event.clientY) || sources.at(-1);
@@ -781,7 +785,7 @@ document.addEventListener('pointermove', event => {
     clearTimeout(albumClick);
     event.preventDefault();
     albumDrag.base = additive && selectionScope === scope ? new Set(selection) : new Set();
-    albumDrag.items = [...scope.querySelectorAll(scope.matches('.album-grid, .library-list') ? ':scope > [data-album]' : ':scope > [data-selection-key]')];
+    albumDrag.items = [...scope.querySelectorAll(':scope > [data-selection-key]')];
     selectionScope = scope;
     selectionAnchor = null;
     suppressAlbumClick = true;
@@ -1337,8 +1341,18 @@ function renderLibrary() {
       return name();
     });
     const entries = items.map(({ playlist, artist, cover, tracks }) => {
+      const key = 'playlist:' + playlist.id;
       const entry = button('library-album' + (playlist.id === playlistId ? ' active' : ''), '', event => {
         clearTimeout(albumClick);
+        if (event.ctrlKey || event.shiftKey) {
+          selectItem(event, list, key, items.map(item => 'playlist:' + item.playlist.id));
+          return;
+        }
+        if (selectionScope === list) {
+          selection.clear();
+          selectionAnchor = selectionScope = null;
+          refreshSelection();
+        }
         if (event.detail === 2) {
           openPlaylist(playlist.id);
           playSelection(currentCollectionTracks());
@@ -1347,12 +1361,16 @@ function renderLibrary() {
         } else if (!event.detail) openPlaylist(playlist.id);
       });
       entry.dataset.playlist = playlist.id;
+      entry.dataset.selectionKey = key;
+      entry.dataset.selected = String(selection.has(key));
       entry.setAttribute('aria-current', String(playlist.id === playlistId));
       entry.setAttribute('aria-label', playlist.name);
       entry.title = playlist.name;
-      queueDragSource(entry, () => tracks);
+      const picked = () => items.filter(item => selection.has('playlist:' + item.playlist.id));
+      queueDragSource(entry, () => selection.has(key) ? picked().flatMap(item => item.tracks) : tracks);
       entry.addEventListener('contextmenu', event => {
-        const actions = managePlaylist(playlist);
+        const group = selection.has(key) ? picked() : [];
+        const actions = group.length > 1 ? queueActions(group.flatMap(item => item.tracks)) : managePlaylist(playlist);
         openContext(event, entry, actions);
       });
       const labels = node('span', 'list-text');
@@ -1546,13 +1564,9 @@ function trackList(tracks, { pageSize = 150, moreLabel = 'Показать ещ�
     item.dataset.selected = String(selection.has(key));
     item.addEventListener('click', clearCentralSelection, true);
     item.addEventListener('contextmenu', event => {
-      const paths = selection.has(key)
-        ? tracks.filter(track => selection.has('track:' + track.path)).map(track => track.path) : [track.path];
-      const picked = paths.map(path => libraryTrackIndex.get(path)).filter(Boolean);
-      const actions = [...queueActions(picked), ...playlistActions(paths)];
-      if (picked.length && !listeningRoom?.isGuest()) actions.splice(1, 0, [
-        picked.length > 1 ? 'Зациклить выделенные' : 'Зациклить трек', () => loopTracks(picked),
-      ]);
+      const picked = selection.has(key) ? tracks.filter(item => selection.has('track:' + item.path)) : [track];
+      const paths = picked.map(item => item.path);
+      const actions = [...queueActions(picked, { resolved: true }), ...playlistActions(paths)];
       if (!track.roomUrl) {
         actions.push(trackPinAction(paths), explorerAction(track));
         if (paths.length === 1) actions.push(['Жанр и настроение', () => editTags(track)]);
@@ -1692,7 +1706,7 @@ function hostedThumbnail(track, index) {
     }).finally(() => pendingRoomThumbs--);
   }
 }
-async function suggestRoomTrack(track, before, previous) {
+async function suggestRoomTrack(track, before, previous, batch) {
   const source = track.clip || track;
   const album = albumsByTrack.get(track.path);
   const artist = labelFor(track);
@@ -1700,13 +1714,13 @@ async function suggestRoomTrack(track, before, previous) {
   const coverMime = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp' }[coverPath?.split('.').at(-1).toLowerCase()];
   return listeningRoom.suggest({ title: track.title, artist, album: album?.title || track.album,
     albumArtist: album?.artist || track.albumArtist || artist, path: source.path, duration: source.duration, video: source.video,
-    coverPath: coverMime ? coverPath : null, coverUrl: coverMime ? mediaUrl(coverPath) : null, coverMime, before, previous,
+    coverPath: coverMime ? coverPath : null, coverUrl: coverMime ? mediaUrl(coverPath) : null, coverMime, before, previous, batch,
     thumb: clipFrames.get(source.path) || roomThumbnails.get(source.path), makeThumbnail: () => roomThumbnail(track) });
 }
 
 function queueActions(tracks, { resolved = false } = {}) {
   if (!tracks.length) return [];
-  return [['Добавить в очередь', async () => {
+  const actions = [['Добавить в очередь', async () => {
     const items = resolved ? tracks : visibleLibraryTracks(tracks);
     if (listeningRoom?.isGuest()) {
       try { for (const track of items) notify(await suggestRoomTrack(track)); }
@@ -1719,6 +1733,15 @@ function queueActions(tracks, { resolved = false } = {}) {
     renderQueue();
     notify('Добавлено в очередь: ' + items.length);
   }]];
+  if (!listeningRoom?.isGuest() || listeningRoom.canLoopFiles()) {
+    actions.push(['Добавить в цикл', async () => {
+      const items = resolved ? tracks : visibleLibraryTracks(tracks);
+      if (!listeningRoom?.isGuest()) return loopTracks(items);
+      try { await listeningRoom.loopFiles(items, suggestRoomTrack); }
+      catch (error) { notify(error.message || String(error)); }
+    }]);
+  }
+  return actions;
 }
 
 function groupingAction(input, together, apart) {
@@ -2734,6 +2757,13 @@ function renderArtistCatalog(content, groups, heading) {
     queueActions(artistQueue(groups), { resolved: true })[0]?.[1]();
   });
   settingsMenu.append(separateControl, enqueueArtists);
+  if (!listeningRoom?.isGuest() || listeningRoom.canLoopFiles()) {
+    settingsMenu.append(button('shortcut-key', 'Добавить в цикл', () => {
+      setArtistMenuOpen(settingsMenu, false);
+      const tracks = artistQueue([...(ordered.get(pinnedGrid) || []), ...(ordered.get(list) || [])]);
+      queueActions(tracks, { resolved: true })[1]?.[1]();
+    }));
+  }
   const settingsTrigger = button('artist-heading-trigger', heading.textContent);
   settingsTrigger.title = 'Настройки каталога исполнителей';
   heading.replaceChildren(artistMenu(null, settingsTrigger.title, settingsMenu, settingsTrigger));
@@ -3527,8 +3557,12 @@ function loopTracks(tracks, ids) {
   refreshSelection();
   playingPlaylistId = !ids && view === 'playlists' ? playlistId : null;
   playingCollection = playingBrowseScope = null;
+  historyOpen = false;
+  queueLimit = 100;
   renderPlaybackModes();
   playEntry(entry);
+  if (queueOpen) showQueueSection(false);
+  else notify('В цикле · ' + queue.entries.length);
 }
 
 function startQueue(track, list) {
@@ -3895,7 +3929,12 @@ function recordTrackHistory(track, path, artist) {
   if (trackHistory.length > 51) trackHistory.pop();
   preferences.setItem(trackHistoryKey, JSON.stringify(trackHistory));
   saveLastTrack();
-  if (queueOpen) renderQueue();
+  if (!queueOpen) return;
+  if (!byId('queue-content').classList.contains('in-cycle') || historyOpen) return renderQueue();
+  // Keep the moving queue rows mounted while refreshing the separate history.
+  const atHome = Math.abs(queuePane.scrollTop - queueHome) < 3;
+  renderTrackHistory();
+  positionQueue(atHome && queueScrollTarget == null);
 }
 
 function renderTrackHistory() {
@@ -3916,6 +3955,7 @@ function renderTrackHistory() {
       if (!event.target.closest('button')) play(event);
     });
     replay.disabled = !track || Boolean(listeningRoom?.isGuest());
+    if (track) row.addEventListener('contextmenu', event => openContext(event, row, queueActions([track])));
     replay.append(node('strong', '', entry.title), node('small', '', entry.artist));
     row.append(cover, replay);
     return row;
@@ -4002,7 +4042,7 @@ function playEntry(entry, { resume = true, position = 0, previousInRoom = false 
     renderPlaybackModes();
   }
   if (roomNavigation && listeningRoom?.isHost() && roomNavigation.played !== track) {
-    if (roomNavigation.played && !previousInRoom) {
+    if (roomNavigation.played && !previousInRoom && !queue.loopingSelection) {
       roomNavigation.previous.push(roomNavigation.played);
       if (roomNavigation.previous.length > 50) roomNavigation.previous.shift();
     }
@@ -4341,7 +4381,7 @@ function positionQueue(reset = false) {
   const pane = content.closest('.now-panel');
   const header = pane.querySelector('.panel-head');
   const rows = byId('track-history-items').children;
-  const anchor = rows[rows.length - 1];
+  const anchor = content.classList.contains('in-cycle') ? content.querySelector('#track-history-content + *') : rows[rows.length - 1];
   let offset = 0;
   for (let item = anchor; item && item !== pane && pane.contains(item); item = item.offsetParent) offset += item.offsetTop;
   queueHome = anchor ? Math.max(0, offset - header.offsetHeight) : 0;
@@ -4371,7 +4411,7 @@ function setQueueLoop(enabled) {
 }
 
 function queueLoopButton(enabled, change) {
-  const control = iconButton('repeat', enabled ? 'Отключить повтор' : 'Зациклить очередь', () => change(!enabled));
+  const control = iconButton('repeat', enabled ? 'Отключить цикл очереди' : 'Зациклить очередь', () => change(!enabled));
   control.classList.add('queue-loop');
   control.setAttribute('aria-pressed', String(enabled));
   return control;
@@ -4388,6 +4428,7 @@ function paintQueue(content) {
   content.hidden = !queueOpen;
   listeningRoom?.updatePreview();
   if (!queueOpen) return;
+  content.classList.toggle('in-cycle', listeningRoom?.isGuest() ? listeningRoom.inCycle() : queue.loopingSelection);
   for (const cover of content.querySelectorAll('.art')) {
     if (!cover.closest('.queue-insert-preview')) clipFrameObserver.unobserve(cover);
   }
@@ -4406,7 +4447,7 @@ function paintQueue(content) {
     current.append(clipArtwork(active, active.album || active.title), description);
     const track = active;
     current.addEventListener('contextmenu', event => {
-      const actions = [...downloadActions(track), ...(!track.roomUrl ? [explorerAction(track)] : [])];
+      const actions = [...queueActions([track]), ...downloadActions(track), ...(!track.roomUrl ? [explorerAction(track)] : [])];
       if (track.roomUrl) void openSavedTrackContext(event, current, track, actions);
       else if (actions.length) openContext(event, current, actions);
     });
@@ -4416,7 +4457,7 @@ function paintQueue(content) {
   }
   const upcoming = queue.upcoming;
   const heading = node('div', 'queue-heading');
-  heading.append(node('h3', '', 'Далее · ' + upcoming.length));
+  heading.append(node('h3', '', queue.loopingSelection ? 'В цикле · ' + queue.entries.length : 'Далее · ' + upcoming.length));
   if (queue.entries.length) heading.append(queueLoopButton(queue.loopingSelection, setQueueLoop));
   if (upcoming.length || queue.entries.length > 1) heading.append(button('queue-clear', 'Очистить очередь', () => {
     if (listeningRoom?.isHost()) return listeningRoom.editSharedQueue({ kind: 'clear' });
@@ -4426,7 +4467,7 @@ function paintQueue(content) {
   }));
   content.append(heading);
   if (!upcoming.length) {
-    content.append(node('p', 'library-empty', 'Добавь трек кнопкой «+» рядом с ним.'));
+    if (!queue.loopingSelection) content.append(node('p', 'library-empty', 'Добавь трек кнопкой «+» рядом с ним.'));
     return;
   }
   const order = upcoming.map(queueSelectionKey);
@@ -4449,7 +4490,7 @@ function paintQueue(content) {
       const picked = queue.upcoming.filter(item => selection.has(queueSelectionKey(item)));
       const actions = [['Удалить из очереди', () => removeQueueSelection(content, entry.id)], ...downloadActions(entry.track)];
       if (picked.length && picked.every(item => !item.track.roomTransfer)) {
-        actions.unshift([picked.length > 1 ? 'Зациклить выделенные' : 'Зациклить трек',
+        actions.unshift(['Добавить в цикл',
           () => loopTracks([], new Set(picked.map(item => item.id)))]);
       }
       if (entry.track.roomUrl && !entry.track.roomTransfer) void openSavedTrackContext(event, row, entry.track, actions);
@@ -4515,7 +4556,6 @@ function renderPlaybackModes() {
   repeat.dataset.mode = queue.repeat;
   repeat.innerHTML = icon(queue.repeat === 'one' ? 'repeatOne' : 'repeat');
   repeat.title = { off: 'Повтор выключен', all: 'Повтор очереди', one: 'Повтор одного трека' }[queue.repeat];
-  if (queue.loopingSelection) repeat.title = 'Отключить повтор';
   repeat.setAttribute('aria-label', repeat.title);
 }
 
@@ -5441,7 +5481,6 @@ function toggleShuffle() {
 }
 byId('shuffle').addEventListener('click', toggleShuffle);
 byId('repeat').addEventListener('click', () => {
-  if (queue.loopingSelection) return setQueueLoop(false);
   queue.repeat = repeatModes[(repeatModes.indexOf(queue.repeat) + 1) % repeatModes.length];
   media.loop = queue.repeat === 'one';
   preferences.setItem('repeat', queue.repeat);
@@ -6657,6 +6696,11 @@ listeningRoom = setupListeningRoom({
   },
   queueNotice: showRoomNotice,
   applyQueueEdit(edit) {
+    if (edit.kind === 'loopFiles') {
+      const tracks = edit.files.map(id => roomQueueTracks.get(id));
+      if (tracks.length && tracks.every(track => track && !track.roomTransfer)) loopTracks(tracks);
+      return;
+    }
     if (edit.kind === 'unloop') return setQueueLoop(false);
     if (edit.kind === 'loopQueue') return setQueueLoop(true);
     if (edit.kind === 'loop') return loopTracks([], new Set(edit.tracks.map(Number)));
@@ -6739,8 +6783,10 @@ listeningRoom = setupListeningRoom({
           sender: proposal.sender, senderProfile: proposal.senderProfile, extension: proposal.extension, video: proposal.video,
           duration: proposal.duration, roomTransfer: proposal.transfer, roomFile: proposal.localMedia };
         roomQueueTracks.set(proposal.id, track);
-        queue.insert([track], anchor < 0 ? undefined : anchor);
-        changed = true;
+        if (!proposal.forLoop) {
+          queue.insert([track], anchor < 0 ? undefined : anchor);
+          changed = true;
+        }
       }
       if (proposal.previous && !track.roomHistoryHandled && !proposal.transfer) {
         track.roomHistoryHandled = true;

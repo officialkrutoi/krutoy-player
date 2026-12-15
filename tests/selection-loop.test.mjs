@@ -4,62 +4,112 @@ import { PlaybackQueue } from '../ui/playback.js';
 
 const tracks = ['a', 'b', 'c', 'd', 'e'].map(path => ({ path }));
 
-test('whole queue loop preserves current entry, skips history and includes new additions', () => {
+test('whole queue loop preserves current and rotates upcoming entries without history', () => {
   const q = new PlaybackQueue(false, 'off');
   assert.equal(q.loopQueue(), undefined);
   const current = q.start(tracks.slice(0, 4), tracks[2]);
+  const [next] = q.upcoming;
   assert.equal(q.loopQueue(), current);
   q.add(tracks[4]);
-  for (const track of [tracks[3], tracks[4], tracks[2], tracks[3], tracks[4]]) {
-    assert.equal(q.select(q.target(1).id).track, track);
-  }
-  q.stopSelectionLoop();
-  assert.equal(q.target(1), undefined);
+  const added = q.upcoming.at(-1);
+
+  assert.equal(q.select(next.id), next);
+  assert.deepEqual(q.upcoming, [added, current]);
+  assert.equal(q.target(-1), current);
+  assert.equal(q.select(added.id), added);
+  assert.deepEqual(q.upcoming, [current, next]);
+  assert.equal(q.select(current.id), current);
+  assert.deepEqual(q.upcoming, [next, added]);
 });
 
 test('queue before playback and single track loop', () => {
   const q = new PlaybackQueue(false, 'off');
   q.add(tracks[0]);
   const first = q.loopQueue();
-  q.select(first.id);
+  assert.equal(q.select(first.id), first);
   assert.equal(q.target(1), first);
   assert.equal(q.target(-1), first);
 });
 
-test('loop selected queue rows in display order, preserve unrelated entries and repeat mode', () => {
+test('loop selected queue rows in display order and discard unrelated entries', () => {
   const q = new PlaybackQueue(false, 'one');
   q.start(tracks);
-  const [b, c, d, e] = q.upcoming;
+  const [b, , d] = q.upcoming;
   assert.equal(q.loopSelection([], new Set([d.id, b.id])), b);
+  assert.deepEqual(q.entries, [b, d]);
   assert.equal(q.target(-1), d);
   for (const entry of [d, b, d]) {
     assert.equal(q.target(1), entry);
-    q.select(entry.id);
+    assert.equal(q.select(entry.id), entry);
+    assert.equal(q.entries[0], entry);
   }
-  q.stopSelectionLoop();
   assert.equal(q.repeat, 'one');
-  assert.deepEqual(q.upcoming, [c, e]);
 });
 
-test('loop only the chosen list even with shuffle and a manual tail', () => {
+test('loop from the chosen list replaces the queue, including its manual tail', () => {
   const q = new PlaybackQueue(true, 'off');
   q.add(tracks[4]);
   const first = q.loopSelection(tracks.slice(1, 3));
   assert.equal(first.track, tracks[1]);
+  assert.deepEqual(q.entries.map(entry => entry.track), tracks.slice(1, 3));
   q.select(q.target(1).id);
   assert.equal(q.target(1), first);
   q.start([tracks[0]]);
-  assert.equal(q.repeat, 'off');
-  assert.deepEqual(q.upcoming.map(entry => entry.track), [tracks[4]]);
+  assert.equal(q.loopingSelection, false);
+  assert.deepEqual(q.upcoming, []);
 });
 
-test('stale selection leaves queue unchanged and single item wraps', () => {
+test('ordinary insertion joins a selection loop and jumping rotates all passed entries', () => {
+  const q = new PlaybackQueue(false, 'off');
+  const first = q.loopSelection(tracks.slice(0, 3));
+  const [second, third] = q.upcoming;
+  q.add(tracks[3]);
+  q.add(tracks[4], true);
+  const [insertedNext, , , insertedLast] = q.upcoming;
+
+  q.select(third.id);
+  assert.equal(q.current, third);
+  assert.deepEqual(q.upcoming, [insertedLast, first, insertedNext, second]);
+  assert.equal(q.target(1), insertedLast);
+  assert.equal(q.target(-1), second);
+  assert.equal(q.select(insertedNext.id), insertedNext);
+  assert.deepEqual(q.upcoming, [second, third, insertedLast, first]);
+  assert.equal(q.loopingSelection, true);
+});
+
+test('repeat modes remain independent and stopping the loop keeps the rotated queue', () => {
+  const q = new PlaybackQueue(false, 'off');
+  const first = q.loopSelection(tracks.slice(0, 2));
+  const [second] = q.upcoming;
+  for (const repeat of ['off', 'all', 'one']) {
+    q.repeat = repeat;
+    assert.equal(q.repeat, repeat);
+    assert.equal(q.loopingSelection, true);
+    assert.equal(q.target(-1), second);
+  }
+
+  q.select(second.id);
+  q.stopSelectionLoop();
+  assert.equal(q.loopingSelection, false);
+  assert.equal(q.repeat, 'one');
+  assert.deepEqual(q.entries, [second, first]);
+  assert.equal(q.target(-1), undefined);
+  q.repeat = 'all';
+  assert.equal(q.target(-1), first);
+});
+
+test('stale selection leaves queue unchanged and clearing a single-item loop disables it', () => {
   const q = new PlaybackQueue(false, 'off');
   const current = q.start(tracks);
-  assert.equal(q.loopSelection([], new Set([q.upcoming[0].id, 999])), undefined);
+  const upcoming = q.upcoming;
+  assert.equal(q.loopSelection([], new Set([upcoming[0].id, 999])), undefined);
   assert.equal(q.current, current);
+  assert.deepEqual(q.upcoming, upcoming);
+
   const only = q.loopSelection([tracks[1]]);
   assert.equal(q.target(1), only);
-  q.select(q.upcoming[0].id);
+  q.clearUpcoming();
   assert.equal(q.loopingSelection, false);
+  assert.equal(q.current, only);
+  assert.equal(q.target(1), undefined);
 });

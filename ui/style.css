@@ -349,6 +349,29 @@ select:hover:not(:disabled) { border-color: var(--muted); }
 .queue-heading h3 { font-size: 13px; margin-right: auto; }
 .queue-heading .queue-loop { width: 28px; height: 28px; flex-shrink: 0; }
 .queue-heading .queue-loop[aria-pressed=true] { color: var(--accent); background: var(--selection); }
+#queue-content.in-cycle > .queue-current {
+  background: linear-gradient(105deg, color-mix(in srgb, var(--accent) 15%, var(--surface)), var(--surface) 92%);
+  box-shadow: inset 3px 0 var(--accent);
+  padding-inline-start: 14px;
+}
+#queue-content.in-cycle > .queue-current .queue-current-broadcast,
+#queue-content.in-cycle > .queue-current > small { color: var(--accent); }
+#queue-content.in-cycle > .queue-heading {
+  padding-block: 9px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+}
+#queue-content.in-cycle > .queue-heading h3 {
+  margin: 0 auto 0 0;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+}
+#queue-content.in-cycle .queue-loop { border-radius: 50%; }
+#queue-content.in-cycle > .queue-row:not(:hover, :focus-within, [data-selected=true]) {
+  background: color-mix(in srgb, var(--accent) 4%, transparent);
+}
+#queue-content.in-cycle > .queue-row { margin-block: 2px; }
 .queue-clear { color: var(--muted); font-size: 11px; padding: 5px; }
 .queue-clear:hover { color: white; }
 .queue-row { display: grid; grid-template-columns: 27px minmax(0, 1fr) max-content; align-items: center; border-radius: 6px; padding-inline-start: 4px; }

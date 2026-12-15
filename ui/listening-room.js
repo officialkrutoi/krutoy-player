@@ -199,7 +199,7 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
     const optimistic = { ...track, id: initialId, proposal: initialId, extension: ext, playable: false,
       optimistic: true, cover: Boolean(track.coverUrl || track.thumb), transfer: { state: 'loading', percent: 0 } };
     who.ownSources.set(initialId, track.path);
-    who.offered.set(initialId, optimistic);
+    if (!track.batch) who.offered.set(initialId, optimistic);
     who.transfers.set(initialId, optimistic);
     onQueueChange();
     const sizeOf = path => native.core.invoke('room_file_size', { path });
@@ -214,12 +214,12 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
       cover = coverSize ? { size: coverSize, mime: track.coverMime } : undefined;
       offer = await call(who, '/offer', {
         title: track.title, artist: track.artist, album: track.album, albumArtist: track.albumArtist,
-        duration: track.duration, before: track.before, previous: track.previous,
+        duration: track.duration, before: track.before, previous: track.previous, forLoop: Boolean(track.batch),
         ext, size, cover, thumb: track.thumb,
       });
       if (session !== who) throw Error('Комната закрыта.');
       who.ownSources.set(offer.id, track.path);
-      if (offer.approved && !who.snapshot?.tracks.some(item => item.proposal === offer.id)) {
+      if (offer.approved && !track.batch && !who.snapshot?.tracks.some(item => item.proposal === offer.id)) {
         const pending = { ...optimistic, id: offer.id, proposal: offer.id };
         who.offered.set(offer.id, pending);
         who.transfers.set(offer.id, pending);
@@ -278,6 +278,10 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
         return false;
       }
     });
+    if (track.batch) {
+      if (!offer.approved || !await transfer) throw Error('Не удалось передать треки для цикла.');
+      return id;
+    }
     if (track.previous) return transfer;
     return offer.approved ? 'Добавлено в очередь комнаты.' : 'Предложение отправлено ведущему.';
   }
@@ -288,6 +292,20 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
       queueNotice(error.message || String(error));
       return false;
     });
+  }
+
+  const canLoopFiles = () => Boolean(session?.snapshot?.supportsLoopFiles && canControl());
+  async function loopFiles(items, send) {
+    const who = session;
+    if (!canLoopFiles() || !items.length) return;
+    const batch = who.loopBatch = {};
+    queueNotice('Загружаю треки для цикла · ' + items.length);
+    const files = [];
+    for (const track of items) {
+      if (session !== who || who.loopBatch !== batch || !canLoopFiles()) return;
+      files.push(await send(track, undefined, undefined, batch));
+    }
+    if (session === who && who.loopBatch === batch) await editSharedQueue({ kind: 'loopFiles', files });
   }
 
   function showProposals(who, proposals) {
@@ -656,13 +674,13 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
       element.addEventListener('contextmenu', event => {
         const actions = [];
         if (controllable && snapshot.loopingSelection) {
-          actions.push(['Отключить повтор', () => editSharedQueue({ kind: 'unloop' })]);
+          actions.push(['Отключить цикл очереди', () => editSharedQueue({ kind: 'unloop' })]);
         }
-        if (!current && controllable && !track.optimistic && snapshot.supportsSelectionLoop) {
-          const tracks = queueSelection.picked(content, track.id);
-          const ready = new Set(upcoming.filter(item => item.playable).map(item => item.id));
+        if (controllable && !track.optimistic && snapshot.supportsSelectionLoop && (!current || snapshot.supportsLoopFiles)) {
+          const tracks = current ? [track.id] : queueSelection.picked(content, track.id);
+          const ready = new Set(snapshot.tracks.filter(item => item.playable).map(item => item.id));
           if (tracks.length && tracks.every(id => ready.has(id))) {
-            actions.push([tracks.length > 1 ? 'Зациклить выделенные' : 'Зациклить трек',
+            actions.push(['Добавить в цикл',
               () => editSharedQueue({ kind: 'loop', tracks })]);
           }
         }
@@ -704,7 +722,7 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
       content.append(card);
     }
     const heading = el('div', 'queue-heading');
-    heading.append(el('h3', '', 'Далее · ' + upcoming.length));
+    heading.append(el('h3', '', snapshot.loopingSelection ? 'В цикле · ' + snapshot.tracks.length : 'Далее · ' + upcoming.length));
     if (controllable && snapshot.supportsQueueLoop && (current || snapshot.tracks.length)) {
       heading.append(queueLoopButton(snapshot.loopingSelection, enabled =>
         editSharedQueue({ kind: enabled ? 'loopQueue' : 'unloop' })));
@@ -804,6 +822,7 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
         if (who.capacityRevision !== capacityRevision) snapshot.capacity = who.snapshot.capacity;
         who.signature = signature;
         who.queueAck.clear();
+        if (snapshot.queueActions?.some(edit => edit.kind === 'loopFiles')) showProposals(who, snapshot.proposals || []);
         for (const edit of snapshot.queueActions || []) {
           applyQueueEdit(edit);
           who.queueAck.add(edit.id);
@@ -830,7 +849,7 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
       for (const edit of snapshot.queueEvents || []) {
         if (who.seenQueueEvents.has(edit.id)) continue;
         who.seenQueueEvents.add(edit.id);
-        const messages = { loopQueue:'зациклил очередь', loop:'включил повтор', unloop:'отключил повтор', clear:'очистил очередь', move:'переместил трек', remove:'удалил трек', add:'добавил трек',
+        const messages = { loopFiles:'заменил цикл', loopQueue:'зациклил очередь', loop:'заменил цикл', unloop:'отключил цикл', clear:'очистил очередь', move:'переместил трек', remove:'удалил трек', add:'добавил трек',
           pause:'поставил на паузу', resume:'запустил воспроизведение', seek:'перемотал трек', previous:'включил предыдущий трек',
           next:'включил следующий трек', join:'вошёл в комнату', leave:'вышел из комнаты' };
         if (who.queueEventsReady) queueNotice(edit.sender + ' · ' + messages[edit.kind]
@@ -1227,7 +1246,8 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
       const { position, playing } = session.snapshot;
       session.frameSeek = { position, playing, expires: performance.now() + 1500 };
     },
-    editSharedQueue, seekShared, stepShared,
+    editSharedQueue, seekShared, stepShared, canLoopFiles, loopFiles,
+    inCycle: () => Boolean(session?.snapshot?.loopingSelection),
     removeSelected,
     upcomingIds() {
       const snapshot = session?.snapshot;

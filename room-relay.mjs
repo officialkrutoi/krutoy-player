@@ -92,6 +92,7 @@ function publicState(room, host = false, guestKey) {
     supportsSharedSkip: true,
     supportsSelectionLoop: true,
     supportsQueueLoop: true,
+    supportsLoopFiles: true,
     loopingSelection: Boolean(playback.loopingSelection),
     discordBroadcast: Boolean(room.discordBroadcast),
     ...(!host && room.discordOutput && {
@@ -129,7 +130,7 @@ function publicState(room, host = false, guestKey) {
     ready: readiness ? Number(readiness.host) + [...readiness.guests].filter(key => guests.has(key)).length : 0,
     ...(host && { proposals: [...proposals.values()].filter(item => item.approved || item.state === 'ready')
       .map(item => ({ id: item.id, title: item.title, artist: item.artist, album: item.album, albumArtist: item.albumArtist,
-        duration: item.duration, video: item.video,
+        duration: item.duration, video: item.video, forLoop: item.forLoop,
         approved: item.approved, extension: item.extension, sender: item.sender, senderProfile: item.senderProfile, thumb: item.thumb,
         cover: Boolean(item.cover && item.cover.received === item.cover.size), before: item.before, previous: item.previous, transfer: transferState(item),
         localMedia: item.state === 'ready' ? item.media.path : undefined })) }),
@@ -372,8 +373,17 @@ const server = createServer(async (req, res) => {
       if (rooms.get(code) !== room || (!isHost && !room.guests.has(key))) return reply(403, {});
       if (!isHost && canSuggest(room, key) !== 'auto') return reply(403, { error: 'У тебя нет прав на это действие.' });
       if (room.queueActions.length >= 100) return reply(429, {});
+      if (edit?.kind === 'loopFiles') {
+        const files = Array.isArray(edit.files) ? [...new Set(edit.files)] : [];
+        if (!files.length || !files.every(id => {
+          const item = room.proposals.get(id);
+          return item?.owner === key && item.forLoop && item.approved && item.state === 'ready';
+        })) return reply(409, { error: 'Не все треки цикла загружены.' });
+        room.queueActions.push({ id: token(), kind: 'loopFiles', files, sender: room.guests.get(key).name, title: 'Треков: ' + files.length });
+        return reply(200, {});
+      }
       const ids = new Set(room.tracks.keys());
-      ids.delete(room.playback.current);
+      if (edit?.kind !== 'loop') ids.delete(room.playback.current);
       const seek = edit?.kind === 'seek';
       const step = ['previous', 'next'].includes(edit?.kind);
       const playback = seek || ['pause', 'resume', 'unloop'].includes(edit?.kind)
@@ -442,13 +452,14 @@ const server = createServer(async (req, res) => {
       const before = permission === 'auto' && entry.before !== room.playback.current && room.tracks.has(entry.before) ? entry.before : undefined;
       const guest = room.guests.get(key);
       const proposal = { id, mime, extension, media, cover, approved: permission === 'auto', before, previous, owner: key,
+        forLoop: permission === 'auto' && entry.forLoop === true,
         state: 'loading', controller: new AbortController(), thumb: thumbnail(entry.thumb), sender: guest.name, senderProfile: guest.profile,
         title: String(entry.title || 'Трек').slice(0, 200), artist: String(entry.artist || '').slice(0, 150),
         album: typeof entry.album === 'string' ? entry.album.slice(0, 150) : '',
         albumArtist: typeof entry.albumArtist === 'string' ? entry.albumArtist.slice(0, 150) : '',
         duration: Number.isFinite(entry.duration) ? Math.max(0, entry.duration) : 0, video: mime.startsWith('video/') || ['.rm', '.rmvb'].includes(extension) };
       room.proposals.set(id, proposal);
-      if (proposal.approved) addRoomEvent(room, previous ? 'previous' : 'add', proposal.sender, proposal.title);
+      if (proposal.approved && !proposal.forLoop) addRoomEvent(room, previous ? 'previous' : 'add', proposal.sender, proposal.title);
       return reply(201, { id, approved: proposal.approved });
     }
     if (['piece', 'cancel-transfer', 'preview'].includes(action) && post && !isHost) {

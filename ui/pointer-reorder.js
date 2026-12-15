@@ -27,6 +27,7 @@ export function animateQueueChange(content, change) {
     });
   }
   const oldCurrent = content.querySelector('.queue-current');
+  const wasLooping = content.classList.contains('in-cycle');
   const prior = visibleRows(true);
   const currentPosition = prior.find(item => item.row === oldCurrent);
   const entries = new Map(prior.filter(item => item.id !== undefined).map(item => [item.id, item]));
@@ -36,9 +37,28 @@ export function animateQueueChange(content, change) {
   for (const { row } of prior) animations.get(row)?.cancel();
   change();
   const current = content.querySelector('.queue-current');
+  const looping = content.classList.contains('in-cycle');
+  if (looping !== wasLooping) {
+    content.querySelector('.queue-heading')?.animate([
+      { opacity: .35, transform: 'translateY(-5px)' },
+      { opacity: 1, transform: 'none' },
+    ], { duration: 230, easing: 'ease-out' });
+    content.querySelector('.queue-loop svg')?.animate([
+      { transform: 'rotate(' + (looping ? -135 : 135) + 'deg)' }, { transform: 'none' },
+    ], { duration: 320, easing: 'ease-out' });
+  }
   const trackChanged = playback && (oldCurrent?.dataset.queueCurrentEntry !== current?.dataset.queueCurrentEntry
     || oldCurrent?.dataset.queueTrack !== current?.dataset.queueTrack);
   for (const { row, top, id, track } of visibleRows()) {
+    if (looping && trackChanged && (row === current || (id != null && id === oldCurrent?.dataset.queueCurrentEntry))) {
+      // Bring the previous song back at the tail without flying over the other rows.
+      const entering = row === current;
+      animations.set(row, row.animate([
+        { opacity: 0, transform: entering ? 'translateY(12px)' : 'translateX(-14px)' },
+        { opacity: 1, transform: 'none' },
+      ], { duration: 260, delay: entering ? 0 : 55, fill: 'backwards', easing: 'cubic-bezier(.2,.7,.3,1)' }));
+      continue;
+    }
     let before;
     let appear = false;
     if (row === current) {

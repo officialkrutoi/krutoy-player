@@ -4,40 +4,32 @@ export class PlaybackQueue {
   #nextId = 0;
   #original = [];
   #lastShuffleStart;
-  #loopIds;
-  #repeat;
-
-  get loopingSelection() { return Boolean(this.#loopIds); }
-  get repeat() { return this.loopingSelection ? 'all' : this.#repeat; }
-  set repeat(mode) { this.#repeat = mode; }
-
-  #wholeQueue = false;
+  loopingSelection = false;
 
   stopSelectionLoop() {
-    this.#loopIds = undefined;
-    this.#wholeQueue = false;
+    this.loopingSelection = false;
   }
 
   loopQueue() {
-    const entries = this.entries.slice(Math.max(0, this.position));
-    if (!entries.length) return;
-    this.#loopIds = new Set(entries.map(entry => entry.id));
-    this.#wholeQueue = true;
-    return entries[0];
+    if (!this.entries.length) return;
+    // Keep only the playing row and the visible queue. Earlier rows belong to history.
+    if (this.position > 0) {
+      this.entries = this.entries.slice(this.position);
+      this.position = 0;
+      const live = new Set(this.entries.map(entry => entry.id));
+      this.#original = this.#original.filter(id => live.has(id));
+    }
+    this.loopingSelection = true;
+    return this.entries[0];
   }
 
   loopSelection(tracks, ids = new Set()) {
-    const picked = this.upcoming.filter(entry => ids.has(entry.id));
+    const picked = ids.size ? this.entries.filter((entry, index) => index >= this.position && ids.has(entry.id)) : [];
     if (ids.size !== picked.length || picked.some(entry => entry.track.roomTransfer) || (!tracks.length && !picked.length)) return;
-    if (picked.length) {
-      this.#replaceUpcoming([...picked, ...this.upcoming.filter(entry => !ids.has(entry.id))]);
-    } else {
-      this.insert(tracks, this.position + 1, false);
-    }
-    const entries = this.entries.slice(this.position + 1, this.position + 1 + (picked.length || tracks.length));
-    this.#wholeQueue = false;
-    this.#loopIds = new Set(entries.map(entry => entry.id));
-    return this.select(entries[0].id);
+    this.entries = picked.length ? picked : tracks.map(track => this.#entry(track, false));
+    this.#original = this.entries.map(entry => entry.id);
+    this.position = 0;
+    return this.loopQueue();
   }
 
   constructor(shuffle, repeat) {
@@ -64,7 +56,7 @@ export class PlaybackQueue {
         this.#lastShuffleStart = track.path;
       }
     }
-    const pending = this.upcoming.filter(entry => entry.manual && !this.#loopIds?.has(entry.id));
+    const pending = this.loopingSelection ? [] : this.upcoming.filter(entry => entry.manual);
     this.stopSelectionLoop();
     this.entries = tracks.map(item => this.#entry(item, false));
     this.position = this.entries.findIndex(entry => entry.track === track);
@@ -108,7 +100,6 @@ export class PlaybackQueue {
 
   insert(tracks, position = this.entries.length, manual = true) {
     const entries = tracks.map(track => this.#entry(track, manual));
-    if (this.#wholeQueue) for (const entry of entries) this.#loopIds.add(entry.id);
     const neighbor = this.entries[position];
     this.entries.splice(position, 0, ...entries);
     const originalPosition = neighbor ? this.#original.indexOf(neighbor.id) : this.#original.length;
@@ -133,8 +124,10 @@ export class PlaybackQueue {
   select(id) {
     const position = this.entries.findIndex(entry => entry.id === id);
     if (position < 0) return undefined;
-    if (!this.#loopIds?.has(id)) this.stopSelectionLoop();
-    this.position = position;
+    if (this.loopingSelection && position > 0) {
+      this.entries = this.entries.slice(position).concat(this.entries.slice(0, position));
+      this.position = 0;
+    } else this.position = position;
     return this.current;
   }
 
@@ -150,6 +143,7 @@ export class PlaybackQueue {
   }
 
   clearUpcoming() {
+    this.stopSelectionLoop();
     this.entries = this.current ? [this.current] : [];
     this.position = this.entries.length - 1;
     this.#original = this.entries.map(entry => entry.id);
@@ -176,9 +170,13 @@ export class PlaybackQueue {
   }
 
   target(step) {
-    if (this.#loopIds) {
-      const group = this.entries.filter(entry => this.#loopIds.has(entry.id) && entry.track.roomTransfer?.state !== 'error');
-      return group[(group.indexOf(this.current) + step + group.length) % group.length];
+    if (this.loopingSelection) {
+      const size = this.entries.length;
+      for (let i = 1; i <= size; i++) {
+        const entry = this.entries[(this.position + step * i + size) % size];
+        if (entry.track.roomTransfer?.state !== 'error') return entry;
+      }
+      return;
     }
     const next = this.position + step;
     if (this.entries[next]) return this.entries[next];
