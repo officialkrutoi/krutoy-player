@@ -722,10 +722,13 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
       card.append(el('small', '', (snapshot.playing ? 'Транслирует ' : 'На паузе · ') + (current.sender || snapshot.hostName || 'Ведущий')), row(current, true));
       content.append(card);
     }
+    const mode = repeatMode();
     const heading = el('div', 'queue-heading');
-    heading.append(el('h3', '', snapshot.loopingSelection ? 'В цикле · ' + snapshot.tracks.length : 'Далее · ' + upcoming.length));
+    const headingText = mode === 'all' ? 'В цикле · ' + snapshot.tracks.length
+      : (mode === 'one' ? 'В ожидании · ' : 'Далее · ') + upcoming.length;
+    heading.append(el('h3', '', headingText));
     if (controllable && snapshot.supportsQueueLoop && (current || snapshot.tracks.length)) {
-      heading.append(queueLoopButton(repeatMode()));
+      heading.append(queueLoopButton(mode));
     }
     if (upcoming.length && canControl()) {
       const clear = el('button', 'queue-clear', 'Очистить очередь');
@@ -1253,7 +1256,6 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
     repeatMode,
     cycleRepeat: () => editSharedQueue({ kind: session?.snapshot?.supportsRepeatMode ? 'cycleRepeat'
       : session?.snapshot?.loopingSelection ? 'unloop' : 'loopQueue' }),
-    inCycle: () => Boolean(session?.snapshot?.loopingSelection),
     removeSelected,
     upcomingIds() {
       const snapshot = session?.snapshot;

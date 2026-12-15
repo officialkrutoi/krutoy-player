@@ -349,13 +349,40 @@ select:hover:not(:disabled) { border-color: var(--muted); }
 .queue-heading h3 { font-size: 13px; margin-right: auto; }
 .queue-heading .queue-loop { width: 28px; height: 28px; flex-shrink: 0; }
 .queue-heading .queue-loop[aria-pressed=true] { color: var(--accent); background: var(--selection); }
-#queue-content.in-cycle > .queue-current {
-  background: linear-gradient(105deg, color-mix(in srgb, var(--accent) 15%, var(--surface)), var(--surface) 92%);
-  box-shadow: inset 3px 0 var(--accent);
-  padding-inline-start: 14px;
+@property --queue-current-tint {
+  syntax: "<percentage>";
+  inherits: true;
+  initial-value: 0%;
 }
-#queue-content.in-cycle > .queue-current .queue-current-broadcast,
-#queue-content.in-cycle > .queue-current > small { color: var(--accent); }
+@property --queue-cycle-tint {
+  syntax: "<percentage>";
+  inherits: true;
+  initial-value: 0%;
+}
+@property --queue-waiting-opacity {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+#queue-content.repeat-current { --queue-current-tint: 100%; }
+#queue-content.in-cycle { --queue-cycle-tint: 100%; }
+#queue-content.repeat-one { --queue-waiting-opacity: .56; }
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-motion=on] #queue-content {
+    transition: --queue-current-tint 220ms ease, --queue-cycle-tint 220ms ease, --queue-waiting-opacity 220ms ease;
+  }
+}
+#queue-content > .queue-current {
+  background: linear-gradient(105deg,
+    color-mix(in srgb, var(--accent) calc(var(--queue-current-tint) * .15), var(--surface)),
+    var(--surface) 92%);
+  box-shadow: inset 3px 0 color-mix(in srgb, var(--accent) var(--queue-current-tint), transparent);
+}
+#queue-content.repeat-current > .queue-current { padding-inline-start: 14px; }
+#queue-content > .queue-current .queue-current-broadcast,
+#queue-content > .queue-current > small {
+  color: color-mix(in srgb, var(--accent) var(--queue-current-tint), var(--muted));
+}
 #queue-content.in-cycle > .queue-heading {
   padding-block: 9px;
   margin-bottom: 4px;
@@ -368,8 +395,10 @@ select:hover:not(:disabled) { border-color: var(--muted); }
   font-weight: 700;
 }
 #queue-content.in-cycle .queue-loop { border-radius: 50%; }
-#queue-content.in-cycle > .queue-row:not(:hover, :focus-within, [data-selected=true]) {
-  background: color-mix(in srgb, var(--accent) 4%, transparent);
+#queue-content > .queue-heading h3 { opacity: var(--queue-waiting-opacity); }
+#queue-content > .queue-row:not(:hover, :focus-within, [data-selected=true], [data-reorder-preview=moving]) {
+  background-color: color-mix(in srgb, var(--accent) calc(var(--queue-cycle-tint) * .04), transparent);
+  opacity: var(--queue-waiting-opacity);
 }
 #queue-content.in-cycle > .queue-row { margin-block: 2px; }
 .queue-clear { color: var(--muted); font-size: 11px; padding: 5px; }

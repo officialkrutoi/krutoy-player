@@ -3941,7 +3941,7 @@ function recordTrackHistory(track, path, artist) {
   preferences.setItem(trackHistoryKey, JSON.stringify(trackHistory));
   saveLastTrack();
   if (!queueOpen) return;
-  if (!byId('queue-content').classList.contains('in-cycle') || historyOpen) return renderQueue();
+  if (!byId('queue-content').classList.contains('repeat-current') || historyOpen) return renderQueue();
   // Keep the moving queue rows mounted while refreshing the separate history.
   const atHome = Math.abs(queuePane.scrollTop - queueHome) < 3;
   renderTrackHistory();
@@ -4460,7 +4460,10 @@ function paintQueue(content) {
   content.hidden = !queueOpen;
   listeningRoom?.updatePreview();
   if (!queueOpen) return;
-  content.classList.toggle('in-cycle', listeningRoom?.isGuest() ? listeningRoom.inCycle() : queue.loopingSelection);
+  const repeat = listeningRoom?.isGuest() ? listeningRoom.repeatMode() : queue.repeat;
+  content.classList.toggle('in-cycle', repeat === 'all');
+  content.classList.toggle('repeat-current', repeat !== 'off');
+  content.classList.toggle('repeat-one', repeat === 'one');
   for (const cover of content.querySelectorAll('.art')) {
     if (!cover.closest('.queue-insert-preview')) clipFrameObserver.unobserve(cover);
   }
@@ -4489,7 +4492,9 @@ function paintQueue(content) {
   }
   const upcoming = queue.upcoming;
   const heading = node('div', 'queue-heading');
-  heading.append(node('h3', '', queue.loopingSelection ? 'В цикле · ' + queue.entries.length : 'Далее · ' + upcoming.length));
+  const headingText = repeat === 'all' ? 'В цикле · ' + queue.entries.length
+    : (repeat === 'one' ? 'В ожидании · ' : 'Далее · ') + upcoming.length;
+  heading.append(node('h3', '', headingText));
   if (queue.entries.length) heading.append(queueLoopButton(queue.repeat));
   if (upcoming.length || queue.entries.length > 1) heading.append(button('queue-clear', 'Очистить очередь', () => {
     if (listeningRoom?.isHost()) return listeningRoom.editSharedQueue({ kind: 'clear' });

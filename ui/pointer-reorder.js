@@ -28,6 +28,7 @@ export function animateQueueChange(content, change) {
   }
   const oldCurrent = content.querySelector('.queue-current');
   const wasLooping = content.classList.contains('in-cycle');
+  const previousMode = content.querySelector('.queue-loop')?.dataset.mode;
   const prior = visibleRows(true);
   const currentPosition = prior.find(item => item.row === oldCurrent);
   const entries = new Map(prior.filter(item => item.id !== undefined).map(item => [item.id, item]));
@@ -43,9 +44,11 @@ export function animateQueueChange(content, change) {
       { opacity: .35, transform: 'translateY(-5px)' },
       { opacity: 1, transform: 'none' },
     ], { duration: 230, easing: 'ease-out' });
-    content.querySelector('.queue-loop svg')?.animate([
-      { transform: 'rotate(' + (looping ? -135 : 135) + 'deg)' }, { transform: 'none' },
-    ], { duration: 320, easing: 'ease-out' });
+  }
+  const repeatButton = content.querySelector('.queue-loop');
+  if (previousMode && repeatButton && previousMode !== repeatButton.dataset.mode) {
+    repeatButton.querySelector('svg')?.animate([{ opacity: .55 }, { opacity: 1 }],
+      { duration: 140, easing: 'ease-out' });
   }
   const trackChanged = playback && (oldCurrent?.dataset.queueCurrentEntry !== current?.dataset.queueCurrentEntry
     || oldCurrent?.dataset.queueTrack !== current?.dataset.queueTrack);
@@ -90,11 +93,15 @@ export function animateQueueChange(content, change) {
     if (!appear && Math.abs(distance) < 1 && before?.opacity === undefined) continue;
     const opacity = Number(row.ownerDocument.defaultView.getComputedStyle(row).opacity);
     const startOpacity = before?.opacity ?? (appear ? opacity * .45 : opacity);
-    if (Math.abs(distance) < 1 && Math.abs(startOpacity - opacity) < .02) continue;
-    animations.set(row, row.animate([
-      { opacity: startOpacity, transform: 'translateY(' + distance + 'px)' },
-      { opacity, transform: 'none' },
-    ], { duration: 195, easing: 'cubic-bezier(.2,.7,.3,1)' }));
+    const fade = Math.abs(startOpacity - opacity) >= .02;
+    if (Math.abs(distance) < 1 && !fade) continue;
+    const from = { transform: 'translateY(' + distance + 'px)' };
+    const to = { transform: 'none' };
+    if (fade) {
+      from.opacity = startOpacity;
+      to.opacity = opacity;
+    }
+    animations.set(row, row.animate([from, to], { duration: 195, easing: 'cubic-bezier(.2,.7,.3,1)' }));
   }
 }
 
