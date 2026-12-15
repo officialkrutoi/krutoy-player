@@ -90,6 +90,8 @@ function publicState(room, host = false, guestKey) {
     supportsFileTransfers: true,
     supportsSharedSeek: true,
     supportsSharedSkip: true,
+    supportsSelectionLoop: true,
+    loopingSelection: Boolean(playback.loopingSelection),
     discordBroadcast: Boolean(room.discordBroadcast),
     ...(!host && room.discordOutput && {
       discordOutput: {
@@ -373,8 +375,8 @@ const server = createServer(async (req, res) => {
       ids.delete(room.playback.current);
       const seek = edit?.kind === 'seek';
       const step = ['previous', 'next'].includes(edit?.kind);
-      const playback = seek || ['pause', 'resume'].includes(edit?.kind);
-      const needsTracks = ['remove', 'move'].includes(edit?.kind);
+      const playback = seek || ['pause', 'resume', 'unloop'].includes(edit?.kind);
+      const needsTracks = ['remove', 'move', 'loop'].includes(edit?.kind);
       const tracks = new Set(Array.isArray(edit?.tracks) ? edit.tracks : [edit?.track]);
       if ((!step && !playback && !needsTracks && edit?.kind !== 'clear')
         || (!step && (playback ? !room.playback.current : !ids.size))
@@ -594,6 +596,7 @@ const server = createServer(async (req, res) => {
       current, playing: Boolean(current && value.playing === true && !room.readiness),
       canPrevious: value.canPrevious === true,
       canNext: value.canNext === true,
+      loopingSelection: value.loopingSelection === true,
       position: current && Number.isFinite(value.position) ? Math.max(0, value.position) : 0,
       seekRevision: current && Number.isSafeInteger(value.seekRevision) ? value.seekRevision : 0,
       peaks: Array.isArray(value.peaks) ? value.peaks.slice(0, 512).map(v => Math.max(0, Math.min(255, Number(v) || 0))) : [],

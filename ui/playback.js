@@ -4,6 +4,27 @@ export class PlaybackQueue {
   #nextId = 0;
   #original = [];
   #lastShuffleStart;
+  #loopIds;
+  #repeat;
+
+  get loopingSelection() { return Boolean(this.#loopIds); }
+  get repeat() { return this.loopingSelection ? 'all' : this.#repeat; }
+  set repeat(mode) { this.#repeat = mode; }
+
+  stopSelectionLoop() { this.#loopIds = undefined; }
+
+  loopSelection(tracks, ids = new Set()) {
+    const picked = this.upcoming.filter(entry => ids.has(entry.id));
+    if (ids.size !== picked.length || picked.some(entry => entry.track.roomTransfer) || (!tracks.length && !picked.length)) return;
+    if (picked.length) {
+      this.#replaceUpcoming([...picked, ...this.upcoming.filter(entry => !ids.has(entry.id))]);
+    } else {
+      this.insert(tracks, this.position + 1, false);
+    }
+    const entries = this.entries.slice(this.position + 1, this.position + 1 + (picked.length || tracks.length));
+    this.#loopIds = new Set(entries.map(entry => entry.id));
+    return this.select(entries[0].id);
+  }
 
   constructor(shuffle, repeat) {
     this.shuffle = shuffle;
@@ -29,7 +50,8 @@ export class PlaybackQueue {
         this.#lastShuffleStart = track.path;
       }
     }
-    const pending = this.upcoming.filter(entry => entry.manual);
+    const pending = this.upcoming.filter(entry => entry.manual && !this.#loopIds?.has(entry.id));
+    this.stopSelectionLoop();
     this.entries = tracks.map(item => this.#entry(item, false));
     this.position = this.entries.findIndex(entry => entry.track === track);
     this.entries.push(...pending);
@@ -96,6 +118,7 @@ export class PlaybackQueue {
   select(id) {
     const position = this.entries.findIndex(entry => entry.id === id);
     if (position < 0) return undefined;
+    if (!this.#loopIds?.has(id)) this.stopSelectionLoop();
     this.position = position;
     return this.current;
   }
@@ -138,6 +161,10 @@ export class PlaybackQueue {
   }
 
   target(step) {
+    if (this.#loopIds) {
+      const group = this.entries.filter(entry => this.#loopIds.has(entry.id) && entry.track.roomTransfer?.state !== 'error');
+      return group[(group.indexOf(this.current) + step + group.length) % group.length];
+    }
     const next = this.position + step;
     if (this.entries[next]) return this.entries[next];
     if (this.repeat !== 'all' || !this.current) return undefined;

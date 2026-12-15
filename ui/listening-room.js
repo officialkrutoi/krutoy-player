@@ -655,6 +655,17 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
       label.append(...queueTrackLinks(track, track.artist));
       element.addEventListener('contextmenu', event => {
         const actions = [];
+        if (controllable && snapshot.loopingSelection) {
+          actions.push(['Отключить повтор выделенных', () => editSharedQueue({ kind: 'unloop' })]);
+        }
+        if (!current && controllable && !track.optimistic && snapshot.supportsSelectionLoop) {
+          const tracks = queueSelection.picked(content, track.id);
+          const ready = new Set(upcoming.filter(item => item.playable).map(item => item.id));
+          if (tracks.length && tracks.every(id => ready.has(id))) {
+            actions.push([tracks.length > 1 ? 'Зациклить выделенные' : 'Зациклить трек',
+              () => editSharedQueue({ kind: 'loop', tracks })]);
+          }
+        }
         if (track.playable) actions.push(['Скачать трек', () => downloadTrack(track, asset(who, 'audio', track.id))]);
         if (!current && controllable && !track.optimistic) actions.push(['Удалить из очереди', () => removeSelected(content, track.id)]);
         void contextMenu(event, element, track, actions);
@@ -815,7 +826,7 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
       for (const edit of snapshot.queueEvents || []) {
         if (who.seenQueueEvents.has(edit.id)) continue;
         who.seenQueueEvents.add(edit.id);
-        const messages = { clear:'очистил очередь', move:'переместил трек', remove:'удалил трек', add:'добавил трек',
+        const messages = { loop:'включил повтор', unloop:'отключил повтор', clear:'очистил очередь', move:'переместил трек', remove:'удалил трек', add:'добавил трек',
           pause:'поставил на паузу', resume:'запустил воспроизведение', seek:'перемотал трек', previous:'включил предыдущий трек',
           next:'включил следующий трек', join:'вошёл в комнату', leave:'вышел из комнаты' };
         if (who.queueEventsReady) queueNotice(edit.sender + ' · ' + messages[edit.kind]

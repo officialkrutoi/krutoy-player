@@ -1548,7 +1548,11 @@ function trackList(tracks, { pageSize = 150, moreLabel = 'Показать ещ�
     item.addEventListener('contextmenu', event => {
       const paths = selection.has(key)
         ? tracks.filter(track => selection.has('track:' + track.path)).map(track => track.path) : [track.path];
-      const actions = [...queueActions(paths.map(path => libraryTrackIndex.get(path)).filter(Boolean)), ...playlistActions(paths)];
+      const picked = paths.map(path => libraryTrackIndex.get(path)).filter(Boolean);
+      const actions = [...queueActions(picked), ...playlistActions(paths)];
+      if (picked.length && !listeningRoom?.isGuest()) actions.splice(1, 0, [
+        picked.length > 1 ? 'Зациклить выделенные' : 'Зациклить трек', () => loopTracks(picked),
+      ]);
       if (!track.roomUrl) {
         actions.push(trackPinAction(paths), explorerAction(track));
         if (paths.length === 1) actions.push(['Жанр и настроение', () => editTags(track)]);
@@ -3514,12 +3518,26 @@ function updatePlayingArtwork(track, source) {
   }, { once: true, signal: request.signal });
 }
 
+function loopTracks(tracks, ids) {
+  if (!native || listeningRoom?.isGuest()) return;
+  const entry = queue.loopSelection(tracks, ids);
+  if (!entry) return;
+  selection.clear();
+  selectionAnchor = selectionScope = null;
+  refreshSelection();
+  playingPlaylistId = !ids && view === 'playlists' ? playlistId : null;
+  playingCollection = playingBrowseScope = null;
+  renderPlaybackModes();
+  playEntry(entry);
+}
+
 function startQueue(track, list) {
   if (!list.length || !native || listeningRoom?.isGuest()) return;
   playingPlaylistId = view === 'playlists' ? playlistId : null;
   playingCollection = currentCollectionKey();
   playingBrowseScope = collectionPlaybackScope();
   playEntry(queue.start(list, track));
+  renderPlaybackModes();
 }
 
 function playSelection(tracks) {
@@ -3528,7 +3546,7 @@ function playSelection(tracks) {
   const release = albumsByTrack.get(current?.path);
   const sameRelease = view !== 'albums' || !selected || release?.id === selected || release?.aliases?.includes(selected);
   const sameArtist = view !== 'artists' || !selectedGroup || (current && artistsFor(current)[0]?.id === selectedGroup);
-  if (!listeningRoom?.isGuest() && current && queue.current?.track === active && !media.paused && !media.ended
+  if (!queue.loopingSelection && !listeningRoom?.isGuest() && current && queue.current?.track === active && !media.paused && !media.ended
       && sameRelease && sameArtist && tracks.some(track => track.path === current.path)) {
     playingPlaylistId = view === 'playlists' ? playlistId : null;
     playingCollection = scope;
@@ -3979,7 +3997,10 @@ function playEntry(entry, { resume = true, position = 0, previousInRoom = false 
   lastTrackToRestore = null;
   compatibilityPlayback = undefined;
   frameRequest = undefined;
-  if (queue.current !== entry) queue.select(entry.id);
+  if (queue.current !== entry) {
+    queue.select(entry.id);
+    renderPlaybackModes();
+  }
   if (roomNavigation && listeningRoom?.isHost() && roomNavigation.played !== track) {
     if (roomNavigation.played && !previousInRoom) {
       roomNavigation.previous.push(roomNavigation.played);
@@ -4208,7 +4229,7 @@ function nextTrack(manual = false) {
   }
   const hasUpcoming = queue.position + 1 < queue.entries.length;
   const random = manual || (randomAfterQueue.checked && queue.repeat === 'off');
-  if (!hasUpcoming && random && allTracks.length) {
+  if (!queue.loopingSelection && !hasUpcoming && random && allTracks.length) {
     const visible = visibleLibraryTracks(allTracks);
     const candidates = visible.filter(track => track.path !== active?.path);
     const pool = candidates.length ? candidates : visible;
@@ -4219,6 +4240,7 @@ function nextTrack(manual = false) {
 }
 
 function roomNextEntry() {
+  if (queue.loopingSelection) return queue.target(1);
   const available = entry => entry !== queue.current && entry.track.roomTransfer?.state !== 'error';
   return queue.upcoming.find(available) || (queue.repeat === 'all' ? queue.entries.find(available) : undefined);
 }
@@ -4255,6 +4277,7 @@ function seekBy(seconds) {
 
 function previousTrack() {
   if (listeningRoom?.isGuest()) return void listeningRoom.stepShared(-1);
+  if (queue.loopingSelection) return move(-1);
   if (listeningRoom?.isHost()) {
     const track = roomNavigation?.previous.pop() || localPreviousTrack(active);
     if (track) playRoomPrevious(track);
@@ -4404,7 +4427,12 @@ function paintQueue(content) {
     }, true);
     row.addEventListener('contextmenu', event => {
       if (!selection.has(key)) selectItem(event, content, key, queue.upcoming.map(queueSelectionKey));
+      const picked = queue.upcoming.filter(item => selection.has(queueSelectionKey(item)));
       const actions = [['Удалить из очереди', () => removeQueueSelection(content, entry.id)], ...downloadActions(entry.track)];
+      if (picked.length && picked.every(item => !item.track.roomTransfer)) {
+        actions.unshift([picked.length > 1 ? 'Зациклить выделенные' : 'Зациклить трек',
+          () => loopTracks([], new Set(picked.map(item => item.id)))]);
+      }
       if (entry.track.roomUrl && !entry.track.roomTransfer) void openSavedTrackContext(event, row, entry.track, actions);
       else if (entry.track.roomUrl) openContext(event, row, actions);
       else openContext(event, row, [...actions, explorerAction(entry.track)]);
@@ -4468,6 +4496,7 @@ function renderPlaybackModes() {
   repeat.dataset.mode = queue.repeat;
   repeat.innerHTML = icon(queue.repeat === 'one' ? 'repeatOne' : 'repeat');
   repeat.title = { off: 'Повтор выключен', all: 'Повтор очереди', one: 'Повтор одного трека' }[queue.repeat];
+  if (queue.loopingSelection) repeat.title = 'Отключить повтор выделенных';
   repeat.setAttribute('aria-label', repeat.title);
 }
 
@@ -5393,7 +5422,8 @@ function toggleShuffle() {
 }
 byId('shuffle').addEventListener('click', toggleShuffle);
 byId('repeat').addEventListener('click', () => {
-  queue.repeat = repeatModes[(repeatModes.indexOf(queue.repeat) + 1) % repeatModes.length];
+  if (queue.loopingSelection) queue.stopSelectionLoop();
+  else queue.repeat = repeatModes[(repeatModes.indexOf(queue.repeat) + 1) % repeatModes.length];
   media.loop = queue.repeat === 'one';
   preferences.setItem('repeat', queue.repeat);
   renderPlaybackModes();
@@ -6608,6 +6638,12 @@ listeningRoom = setupListeningRoom({
   },
   queueNotice: showRoomNotice,
   applyQueueEdit(edit) {
+    if (edit.kind === 'unloop') {
+      if (queue.loopingSelection) byId('repeat').click();
+      return;
+    }
+    if (edit.kind === 'loop') return loopTracks([], new Set(edit.tracks.map(Number)));
+    if (edit.kind === 'previous' && queue.loopingSelection) return move(-1);
     if (edit.kind === 'next') return playEntry(roomNextEntry());
     if (edit.kind === 'previous') return playRoomPrevious(roomNavigation?.previous.pop());
     if (edit.kind === 'seek') {
@@ -6736,8 +6772,9 @@ listeningRoom = setupListeningRoom({
       };
     }),
     current: active && queue.current ? String(queue.current.id) : null,
-    canPrevious: Boolean(roomNavigation?.previous.length),
+    canPrevious: queue.loopingSelection || Boolean(roomNavigation?.previous.length),
     canNext: Boolean(roomNextEntry()),
+    loopingSelection: queue.loopingSelection,
     playing: Boolean(active && !media.paused && !media.ended),
     position: Number.isFinite(media.currentTime) ? media.currentTime : 0,
     seekRevision: roomSeekRevision,
