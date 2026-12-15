@@ -55,7 +55,7 @@ const paths = {
   video: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3Z"/>',
   shuffle: '<path d="M3 6h2c6 0 8 12 14 12h2m-4-4 4 4-4 4M3 18h2c2 0 4-2 5-4m4-4c1-2 3-4 5-4h2m-4-4 4 4-4 4"/>',
   repeat: '<path d="m17 2 4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4m14-1v2a3 3 0 0 1-3 3H3"/>',
-  repeatOne: '<path d="m17 2 4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4m14-1v2a3 3 0 0 1-3 3H3m8-7 1-1v5"/>',
+  repeatOne: '<path d="m17 2 4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4m14-1v2a3 3 0 0 1-3 3H3M10 10.5 12.5 9v6m-2 0h4"/>',
   history: '<path d="M3 4v6h6m-6 0a9 9 0 1 1 1 7"/><path d="M12 7v5l4 2"/>',
   queue: '<path d="M3 5h17M3 11h17M3 17h9m5-2 4 3-4 3Z"/>',
   tag: '<path d="M3 4h8l10 10-7 7L3 10Z"/><circle cx="7" cy="8" r="1"/>',
@@ -3559,7 +3559,7 @@ function loopTracks(tracks, ids) {
   playingCollection = playingBrowseScope = null;
   historyOpen = false;
   queueLimit = 100;
-  renderPlaybackModes();
+  syncLocalRepeat();
   playEntry(entry);
   if (queueOpen) showQueueSection(false);
   else notify('В цикле · ' + queue.entries.length);
@@ -3904,6 +3904,13 @@ function saveLastTrack(position) {
   if (preferences.getItem(lastTrackKey) !== value) preferences.setItem(lastTrackKey, value);
 }
 
+function saveQueueState() {
+  if (listeningRoom?.isGuest() || !queue.current || active !== queue.current.track || active.roomUrl) return;
+  const upcoming = queue.upcoming.filter(entry => !entry.track.roomUrl && !entry.track.roomTransfer)
+    .map(entry => [entry.track.path, entry.manual]);
+  preferences.setItem('player-queue', JSON.stringify({ current: active.path, upcoming }));
+}
+
 function restoreLastTrack() {
   const saved = lastTrackToRestore;
   if (active || listeningRoom?.isGuest() || typeof saved?.path !== 'string') return;
@@ -3911,7 +3918,11 @@ function restoreLastTrack() {
     || [...libraryTrackIndex.values()].find(item => folderKey(item.path) === folderKey(saved.path));
   if (!track) return;
   lastTrackToRestore = null;
-  playEntry(queue.start([track], track), { resume: false, position: Number.isFinite(saved.position) ? saved.position : 0 });
+  const state = readPlaybackState('player-queue');
+  const upcoming = state?.current === saved.path && Array.isArray(state.upcoming)
+    ? state.upcoming.filter(Array.isArray).map(([path, manual]) => [libraryTrackIndex.get(path), manual === true])
+      .filter(([item]) => item) : [];
+  playEntry(queue.restore(track, upcoming), { resume: false, position: Number.isFinite(saved.position) ? saved.position : 0 });
 }
 
 function historyTrack(entry) {
@@ -3939,8 +3950,9 @@ function recordTrackHistory(track, path, artist) {
 
 function renderTrackHistory() {
   const current = listeningRoom?.isGuest() ? roomStatusTrack?.track : active;
-  const entries = trackHistory.filter(entry => !current || (entry.path
-    ? normalize(entry.path) !== normalize(current.path || '')
+  const currentPath = listeningRoom?.isGuest() && current ? localRoomTrack(current)?.path : current?.path;
+  const entries = trackHistory.filter(entry => !current || (entry.path && currentPath
+    ? folderKey(entry.path) !== folderKey(currentPath)
     : normalize(entry.title) !== normalize(current.title) || normalize(entry.artist || '') !== normalize(current.artist || '')));
   const rows = entries.slice(0, 50).reverse().map(entry => {
     const track = historyTrack(entry);
@@ -4004,6 +4016,7 @@ window.showStatusPopup = () => {
 };
 
 async function saveBeforeExit() {
+  saveQueueState();
   saveLastTrack();
   listening.sample(media);
   if (listeningRoom?.isGuest()) recapGuest.sample(recapRoomMedia);
@@ -4282,7 +4295,7 @@ function nextTrack(manual = false) {
 function roomNextEntry() {
   if (queue.loopingSelection) return queue.target(1);
   const available = entry => entry !== queue.current && entry.track.roomTransfer?.state !== 'error';
-  return queue.upcoming.find(available) || (queue.repeat === 'all' ? queue.entries.find(available) : undefined);
+  return queue.upcoming.find(available);
 }
 
 function localPreviousTrack(current) {
@@ -4325,7 +4338,7 @@ function previousTrack() {
     return;
   }
   if (media.currentTime > 3 && !media.ended && queue.upcoming.length) return seekTo(0);
-  if (queue.position === 0 && queue.repeat !== 'all') {
+  if (queue.position === 0) {
     const inQueue = new Set(queue.entries.map(entry => folderKey(entry.track.path)));
     const older = [];
     for (const entry of trackHistory) {
@@ -4381,7 +4394,7 @@ function positionQueue(reset = false) {
   const pane = content.closest('.now-panel');
   const header = pane.querySelector('.panel-head');
   const rows = byId('track-history-items').children;
-  const anchor = content.classList.contains('in-cycle') ? content.querySelector('#track-history-content + *') : rows[rows.length - 1];
+  const anchor = rows[rows.length - 1];
   let offset = 0;
   for (let item = anchor; item && item !== pane && pane.contains(item); item = item.offsetParent) offset += item.offsetTop;
   queueHome = anchor ? Math.max(0, offset - header.offsetHeight) : 0;
@@ -4399,10 +4412,15 @@ function updateQueueButton() {
   byId('close-queue').hidden = !queueOpen;
 }
 
-function setQueueLoop(enabled) {
-  const first = enabled ? queue.loopQueue() : queue.stopSelectionLoop();
+function syncLocalRepeat() {
+  preferences.setItem('repeat', queue.repeat);
   media.loop = queue.repeat === 'one';
   renderPlaybackModes();
+}
+
+function setRepeatMode(mode) {
+  const first = queue.setRepeat(mode);
+  syncLocalRepeat();
   if (first && !queue.current) playEntry(first);
   else {
     renderQueue();
@@ -4410,10 +4428,24 @@ function setQueueLoop(enabled) {
   }
 }
 
-function queueLoopButton(enabled, change) {
-  const control = iconButton('repeat', enabled ? 'Отключить цикл очереди' : 'Зациклить очередь', () => change(!enabled));
+function cycleRepeat() {
+  if (listeningRoom?.isGuest()) return listeningRoom.cycleRepeat();
+  setRepeatMode(repeatModes[(repeatModes.indexOf(queue.repeat) + 1) % repeatModes.length]);
+}
+
+function displayRepeat(control, mode) {
+  if (control.dataset.mode === mode) return;
+  control.dataset.mode = mode;
+  control.innerHTML = icon(mode === 'one' ? 'repeatOne' : 'repeat');
+  control.title = { off: 'Повтор выключен', all: 'Повтор очереди', one: 'Повтор одного трека' }[mode];
+  control.setAttribute('aria-label', control.title);
+  control.setAttribute('aria-pressed', String(mode !== 'off'));
+}
+
+function queueLoopButton(mode) {
+  const control = iconButton('repeat', '', cycleRepeat);
   control.classList.add('queue-loop');
-  control.setAttribute('aria-pressed', String(enabled));
+  displayRepeat(control, mode);
   return control;
 }
 
@@ -4458,10 +4490,11 @@ function paintQueue(content) {
   const upcoming = queue.upcoming;
   const heading = node('div', 'queue-heading');
   heading.append(node('h3', '', queue.loopingSelection ? 'В цикле · ' + queue.entries.length : 'Далее · ' + upcoming.length));
-  if (queue.entries.length) heading.append(queueLoopButton(queue.loopingSelection, setQueueLoop));
+  if (queue.entries.length) heading.append(queueLoopButton(queue.repeat));
   if (upcoming.length || queue.entries.length > 1) heading.append(button('queue-clear', 'Очистить очередь', () => {
     if (listeningRoom?.isHost()) return listeningRoom.editSharedQueue({ kind: 'clear' });
     queue.clearUpcoming();
+    syncLocalRepeat();
     renderQueue();
     updateTransport();
   }));
@@ -4553,10 +4586,9 @@ function paintQueue(content) {
 function renderPlaybackModes() {
   byId('shuffle').setAttribute('aria-pressed', String(queue.shuffle));
   const repeat = byId('repeat');
-  repeat.dataset.mode = queue.repeat;
-  repeat.innerHTML = icon(queue.repeat === 'one' ? 'repeatOne' : 'repeat');
-  repeat.title = { off: 'Повтор выключен', all: 'Повтор очереди', one: 'Повтор одного трека' }[queue.repeat];
-  repeat.setAttribute('aria-label', repeat.title);
+  const guest = listeningRoom?.isGuest();
+  repeat.disabled = Boolean(guest && !listeningRoom.canControl());
+  displayRepeat(repeat, guest ? listeningRoom.repeatMode() : queue.repeat);
 }
 
 function updateTransport() {
@@ -5480,13 +5512,7 @@ function toggleShuffle() {
   renderQueue();
 }
 byId('shuffle').addEventListener('click', toggleShuffle);
-byId('repeat').addEventListener('click', () => {
-  queue.repeat = repeatModes[(repeatModes.indexOf(queue.repeat) + 1) % repeatModes.length];
-  media.loop = queue.repeat === 'one';
-  preferences.setItem('repeat', queue.repeat);
-  renderPlaybackModes();
-  updateTransport();
-});
+byId('repeat').addEventListener('click', cycleRepeat);
 function animateSidePanel() {
   const visible = queueOpen ? 'queue-content' : listeningRoom?.isGuest() ? 'room-preview' : 'now-content';
   const pane = byId(visible);
@@ -6648,6 +6674,7 @@ byId('history-back').addEventListener('click', () => movePage(-1));
 byId('history-forward').addEventListener('click', () => movePage(1));
 window.addEventListener('beforeunload', () => {
   saveLastTrack();
+  saveQueueState();
   rememberPagePosition();
   persistPages();
 });
@@ -6660,7 +6687,7 @@ restorePage(pageHistory[pageIndex]);
 listeningRoom = setupListeningRoom({
   pauseLocal: pausePlayback,
   getVolume: () => muted || routedThroughDiscord || recapShowing ? 0 : localVolume,
-  onQueueChange: renderQueue,
+  onQueueChange() { renderPlaybackModes(); renderQueue(); },
   onTransportChange() {
     discordVoice?.render();
     updateTransport();
@@ -6701,8 +6728,9 @@ listeningRoom = setupListeningRoom({
       if (tracks.length && tracks.every(track => track && !track.roomTransfer)) loopTracks(tracks);
       return;
     }
-    if (edit.kind === 'unloop') return setQueueLoop(false);
-    if (edit.kind === 'loopQueue') return setQueueLoop(true);
+    if (edit.kind === 'cycleRepeat') return cycleRepeat();
+    if (edit.kind === 'unloop') return setRepeatMode('off');
+    if (edit.kind === 'loopQueue') return setRepeatMode('all');
     if (edit.kind === 'loop') return loopTracks([], new Set(edit.tracks.map(Number)));
     if (edit.kind === 'previous' && queue.loopingSelection) return move(-1);
     if (edit.kind === 'next') return playEntry(roomNextEntry());
@@ -6717,7 +6745,7 @@ listeningRoom = setupListeningRoom({
         applyingRoomPlayback = true;
         try { togglePlayback(); } finally { applyingRoomPlayback = false; }
       }
-    } else if (edit.kind === 'clear') queue.clearUpcoming();
+    } else if (edit.kind === 'clear') { queue.clearUpcoming(); syncLocalRepeat(); }
     else if (edit.kind === 'move') queue.moveGroupBeside(new Set((edit.tracks || [edit.track]).map(Number)), Number(edit.anchor), edit.after);
     else if (edit.kind === 'remove') queue.removeUpcoming(new Set((edit.tracks || [edit.track]).map(Number)));
     renderQueue();
@@ -6838,6 +6866,7 @@ listeningRoom = setupListeningRoom({
     canPrevious: queue.loopingSelection || Boolean(roomNavigation?.previous.length),
     canNext: Boolean(roomNextEntry()),
     loopingSelection: queue.loopingSelection,
+    repeatMode: queue.repeat,
     playing: Boolean(active && !media.paused && !media.ended),
     position: Number.isFinite(media.currentTime) ? media.currentTime : 0,
     seekRevision: roomSeekRevision,

@@ -341,6 +341,7 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
   }
 
   const permissionOptions = { auto: 'Полные права', blocked: 'Без прав' };
+  const repeatMode = () => session?.snapshot?.repeatMode || (session?.snapshot?.loopingSelection ? 'all' : 'off');
   const canControl = () => Boolean(session?.host || session?.snapshot?.permission === 'auto');
   function fillPermissions(select, inherited = false) {
     if (inherited) select.add(new Option('Как в комнате', 'default'));
@@ -490,7 +491,7 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
       return;
     }
     if (!who.host) {
-      const signature = JSON.stringify([count, snapshot.current, snapshot.playing, snapshot.permission, snapshot.loopingSelection,
+      const signature = JSON.stringify([count, snapshot.current, snapshot.playing, snapshot.permission, snapshot.loopingSelection, snapshot.repeatMode,
         guestTracks(who).map(({ transfer, ...track }) => [track.id, track.cover, track.coverOriginal, track.title, track.artist,
           track.album, track.albumArtist, track.duration, track.playable, transfer?.state])]);
       if (who.queueSignature !== signature) {
@@ -724,8 +725,7 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
     const heading = el('div', 'queue-heading');
     heading.append(el('h3', '', snapshot.loopingSelection ? 'В цикле · ' + snapshot.tracks.length : 'Далее · ' + upcoming.length));
     if (controllable && snapshot.supportsQueueLoop && (current || snapshot.tracks.length)) {
-      heading.append(queueLoopButton(snapshot.loopingSelection, enabled =>
-        editSharedQueue({ kind: enabled ? 'loopQueue' : 'unloop' })));
+      heading.append(queueLoopButton(repeatMode()));
     }
     if (upcoming.length && canControl()) {
       const clear = el('button', 'queue-clear', 'Очистить очередь');
@@ -748,6 +748,7 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
   }
 
   function applyPlayback(who, snapshot, roundTrip) {
+    audio.loop = snapshot.repeatMode === 'one';
     const track = snapshot.tracks.find(track => track.id === snapshot.current);
     if (who.current !== snapshot.current) {
       discardCurrentFile(who);
@@ -781,7 +782,8 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
       && (snapshot.playing ? performance.now() < frameSeek.expires : snapshot.position === frameSeek.position);
     if (!reviewing) who.frameSeek = undefined;
     const elapsed = snapshot.playing ? Math.max(0, snapshot.now - snapshot.at + roundTrip / 2) / 1000 : 0;
-    const expected = Math.min(audio.duration || Infinity, snapshot.position + elapsed);
+    const expected = audio.loop && Number.isFinite(audio.duration) && audio.duration > 0
+      ? (snapshot.position + elapsed) % audio.duration : Math.min(audio.duration || Infinity, snapshot.position + elapsed);
     const ended = Number.isFinite(audio.duration) && expected >= audio.duration;
     const newSeek = Boolean(snapshot.seekRevision && snapshot.seekRevision !== who.seekRevision);
     if ((newSeek || !reviewing) && !audio.seeking
@@ -849,7 +851,7 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
       for (const edit of snapshot.queueEvents || []) {
         if (who.seenQueueEvents.has(edit.id)) continue;
         who.seenQueueEvents.add(edit.id);
-        const messages = { loopFiles:'заменил цикл', loopQueue:'зациклил очередь', loop:'заменил цикл', unloop:'отключил цикл', clear:'очистил очередь', move:'переместил трек', remove:'удалил трек', add:'добавил трек',
+        const messages = { cycleRepeat:'сменил режим повтора', loopFiles:'заменил цикл', loopQueue:'зациклил очередь', loop:'заменил цикл', unloop:'отключил цикл', clear:'очистил очередь', move:'переместил трек', remove:'удалил трек', add:'добавил трек',
           pause:'поставил на паузу', resume:'запустил воспроизведение', seek:'перемотал трек', previous:'включил предыдущий трек',
           next:'включил следующий трек', join:'вошёл в комнату', leave:'вышел из комнаты' };
         if (who.queueEventsReady) queueNotice(edit.sender + ' · ' + messages[edit.kind]
@@ -966,6 +968,7 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
     renderPlaybackPresence([]);
     releaseGate();
     clearTimeout(timer);
+    audio.loop = false;
     audio.pause();
     audio.removeAttribute('src');
     audio.load();
@@ -1247,6 +1250,9 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
       session.frameSeek = { position, playing, expires: performance.now() + 1500 };
     },
     editSharedQueue, seekShared, stepShared, canLoopFiles, loopFiles,
+    repeatMode,
+    cycleRepeat: () => editSharedQueue({ kind: session?.snapshot?.supportsRepeatMode ? 'cycleRepeat'
+      : session?.snapshot?.loopingSelection ? 'unloop' : 'loopQueue' }),
     inCycle: () => Boolean(session?.snapshot?.loopingSelection),
     removeSelected,
     upcomingIds() {

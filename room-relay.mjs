@@ -92,6 +92,8 @@ function publicState(room, host = false, guestKey) {
     supportsSharedSkip: true,
     supportsSelectionLoop: true,
     supportsQueueLoop: true,
+    supportsRepeatMode: true,
+    repeatMode: playback.repeatMode || (playback.loopingSelection ? 'all' : 'off'),
     supportsLoopFiles: true,
     loopingSelection: Boolean(playback.loopingSelection),
     discordBroadcast: Boolean(room.discordBroadcast),
@@ -387,10 +389,10 @@ const server = createServer(async (req, res) => {
       const seek = edit?.kind === 'seek';
       const step = ['previous', 'next'].includes(edit?.kind);
       const playback = seek || ['pause', 'resume', 'unloop'].includes(edit?.kind)
-        || (edit?.kind === 'loopQueue' && Boolean(room.playback.current));
+        || (['loopQueue', 'cycleRepeat'].includes(edit?.kind) && Boolean(room.playback.current));
       const needsTracks = ['remove', 'move', 'loop'].includes(edit?.kind);
       const tracks = new Set(Array.isArray(edit?.tracks) ? edit.tracks : [edit?.track]);
-      if ((!step && !playback && !needsTracks && !['clear', 'loopQueue'].includes(edit?.kind))
+      if ((!step && !playback && !needsTracks && !['clear', 'loopQueue', 'cycleRepeat'].includes(edit?.kind))
         || (!step && (playback ? !room.playback.current : !ids.size))
         || (step && !(edit.kind === 'next' ? room.playback.canNext : room.playback.canPrevious))
         || (needsTracks && (!tracks.size || tracks.size > ids.size || [...tracks].some(id => !ids.has(id))))
@@ -610,6 +612,7 @@ const server = createServer(async (req, res) => {
       canPrevious: value.canPrevious === true,
       canNext: value.canNext === true,
       loopingSelection: value.loopingSelection === true,
+      repeatMode: value.loopingSelection ? (value.repeatMode === 'one' ? 'one' : 'all') : 'off',
       position: current && Number.isFinite(value.position) ? Math.max(0, value.position) : 0,
       seekRevision: current && Number.isSafeInteger(value.seekRevision) ? value.seekRevision : 0,
       peaks: Array.isArray(value.peaks) ? value.peaks.slice(0, 512).map(v => Math.max(0, Math.min(255, Number(v) || 0))) : [],

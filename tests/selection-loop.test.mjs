@@ -7,6 +7,7 @@ const tracks = ['a', 'b', 'c', 'd', 'e'].map(path => ({ path }));
 test('whole queue loop preserves current and rotates upcoming entries without history', () => {
   const q = new PlaybackQueue(false, 'off');
   assert.equal(q.loopQueue(), undefined);
+  q.setRepeat('off');
   const current = q.start(tracks.slice(0, 4), tracks[2]);
   const [next] = q.upcoming;
   assert.equal(q.loopQueue(), current);
@@ -43,7 +44,7 @@ test('loop selected queue rows in display order and discard unrelated entries', 
     assert.equal(q.select(entry.id), entry);
     assert.equal(q.entries[0], entry);
   }
-  assert.equal(q.repeat, 'one');
+  assert.equal(q.repeat, 'all');
 });
 
 test('loop from the chosen list replaces the queue, including its manual tail', () => {
@@ -55,7 +56,7 @@ test('loop from the chosen list replaces the queue, including its manual tail', 
   q.select(q.target(1).id);
   assert.equal(q.target(1), first);
   q.start([tracks[0]]);
-  assert.equal(q.loopingSelection, false);
+  assert.equal(q.loopingSelection, true);
   assert.deepEqual(q.upcoming, []);
 });
 
@@ -77,25 +78,27 @@ test('ordinary insertion joins a selection loop and jumping rotates all passed e
   assert.equal(q.loopingSelection, true);
 });
 
-test('repeat modes remain independent and stopping the loop keeps the rotated queue', () => {
+test('mode changes preserve rotated queue and current entry', () => {
   const q = new PlaybackQueue(false, 'off');
   const first = q.loopSelection(tracks.slice(0, 2));
   const [second] = q.upcoming;
-  for (const repeat of ['off', 'all', 'one']) {
-    q.repeat = repeat;
-    assert.equal(q.repeat, repeat);
-    assert.equal(q.loopingSelection, true);
-    assert.equal(q.target(-1), second);
-  }
-
   q.select(second.id);
-  q.stopSelectionLoop();
-  assert.equal(q.loopingSelection, false);
-  assert.equal(q.repeat, 'one');
-  assert.deepEqual(q.entries, [second, first]);
-  assert.equal(q.target(-1), undefined);
-  q.repeat = 'all';
-  assert.equal(q.target(-1), first);
+  for (let i = 0; i < 20; i++) {
+    for (const mode of ['one', 'off', 'all']) {
+      q.setRepeat(mode);
+      assert.equal(q.current, second);
+      assert.deepEqual(q.entries, [second, first]);
+      assert.equal(q.target(-1), mode === 'off' ? undefined : first);
+      assert.equal(q.loopingSelection, mode !== 'off');
+    }
+  }
+});
+
+test('restore preserves order with shuffle and repeat enabled', () => {
+  const q = new PlaybackQueue(true, 'one');
+  q.restore(tracks[2], [[tracks[1], true], [tracks[0], false]]);
+  assert.deepEqual(q.upcoming.map(e => [e.track, e.manual]), [[tracks[1], true], [tracks[0], false]]);
+  assert.equal(q.current.track, tracks[2]);
 });
 
 test('stale selection leaves queue unchanged and clearing a single-item loop disables it', () => {

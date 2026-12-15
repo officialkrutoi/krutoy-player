@@ -4,14 +4,17 @@ export class PlaybackQueue {
   #nextId = 0;
   #original = [];
   #lastShuffleStart;
-  loopingSelection = false;
-
-  stopSelectionLoop() {
-    this.loopingSelection = false;
+  get loopingSelection() {
+    return this.repeat !== 'off';
   }
 
   loopQueue() {
-    if (!this.entries.length) return;
+    return this.setRepeat('all');
+  }
+
+  setRepeat(mode) {
+    this.repeat = mode;
+    if (!this.loopingSelection || !this.entries.length) return;
     // Keep only the playing row and the visible queue. Earlier rows belong to history.
     if (this.position > 0) {
       this.entries = this.entries.slice(this.position);
@@ -19,7 +22,7 @@ export class PlaybackQueue {
       const live = new Set(this.entries.map(entry => entry.id));
       this.#original = this.#original.filter(id => live.has(id));
     }
-    this.loopingSelection = true;
+
     return this.entries[0];
   }
 
@@ -57,7 +60,6 @@ export class PlaybackQueue {
       }
     }
     const pending = this.loopingSelection ? [] : this.upcoming.filter(entry => entry.manual);
-    this.stopSelectionLoop();
     this.entries = tracks.map(item => this.#entry(item, false));
     this.position = this.entries.findIndex(entry => entry.track === track);
     this.entries.push(...pending);
@@ -68,6 +70,14 @@ export class PlaybackQueue {
       this.position = 0;
       this.#shuffleUpcoming();
     }
+    if (this.loopingSelection && this.position > 0) return this.select(this.current.id);
+    return this.current;
+  }
+
+  restore(current, upcoming) {
+    this.entries = [this.#entry(current, false), ...upcoming.map(([track, manual]) => this.#entry(track, manual))];
+    this.position = 0;
+    this.#original = this.entries.map(entry => entry.id);
     return this.current;
   }
 
@@ -143,7 +153,7 @@ export class PlaybackQueue {
   }
 
   clearUpcoming() {
-    this.stopSelectionLoop();
+    this.setRepeat('off');
     this.entries = this.current ? [this.current] : [];
     this.position = this.entries.length - 1;
     this.#original = this.entries.map(entry => entry.id);
@@ -178,10 +188,7 @@ export class PlaybackQueue {
       }
       return;
     }
-    const next = this.position + step;
-    if (this.entries[next]) return this.entries[next];
-    if (this.repeat !== 'all' || !this.current) return undefined;
-    return step > 0 ? this.entries[0] : this.entries.at(-1);
+    return this.entries[this.position + step];
   }
 
   toggleShuffle() {
