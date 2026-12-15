@@ -91,6 +91,7 @@ function publicState(room, host = false, guestKey) {
     supportsSharedSeek: true,
     supportsSharedSkip: true,
     supportsSelectionLoop: true,
+    supportsQueueLoop: true,
     loopingSelection: Boolean(playback.loopingSelection),
     discordBroadcast: Boolean(room.discordBroadcast),
     ...(!host && room.discordOutput && {
@@ -375,10 +376,11 @@ const server = createServer(async (req, res) => {
       ids.delete(room.playback.current);
       const seek = edit?.kind === 'seek';
       const step = ['previous', 'next'].includes(edit?.kind);
-      const playback = seek || ['pause', 'resume', 'unloop'].includes(edit?.kind);
+      const playback = seek || ['pause', 'resume', 'unloop'].includes(edit?.kind)
+        || (edit?.kind === 'loopQueue' && Boolean(room.playback.current));
       const needsTracks = ['remove', 'move', 'loop'].includes(edit?.kind);
       const tracks = new Set(Array.isArray(edit?.tracks) ? edit.tracks : [edit?.track]);
-      if ((!step && !playback && !needsTracks && edit?.kind !== 'clear')
+      if ((!step && !playback && !needsTracks && !['clear', 'loopQueue'].includes(edit?.kind))
         || (!step && (playback ? !room.playback.current : !ids.size))
         || (step && !(edit.kind === 'next' ? room.playback.canNext : room.playback.canPrevious))
         || (needsTracks && (!tracks.size || tracks.size > ids.size || [...tracks].some(id => !ids.has(id))))

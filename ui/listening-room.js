@@ -472,7 +472,7 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
       return;
     }
     if (!who.host) {
-      const signature = JSON.stringify([count, snapshot.current, snapshot.playing, snapshot.permission,
+      const signature = JSON.stringify([count, snapshot.current, snapshot.playing, snapshot.permission, snapshot.loopingSelection,
         guestTracks(who).map(({ transfer, ...track }) => [track.id, track.cover, track.coverOriginal, track.title, track.artist,
           track.album, track.albumArtist, track.duration, track.playable, transfer?.state])]);
       if (who.queueSignature !== signature) {
@@ -604,7 +604,7 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
       && (!session || session.host || !queue?.hidden);
   }
 
-  function renderQueue(content) {
+  function renderQueue(content, queueLoopButton) {
     queueContent = content;
     const who = session;
     if (!who || who.host) return false;
@@ -656,7 +656,7 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
       element.addEventListener('contextmenu', event => {
         const actions = [];
         if (controllable && snapshot.loopingSelection) {
-          actions.push(['Отключить повтор выделенных', () => editSharedQueue({ kind: 'unloop' })]);
+          actions.push(['Отключить повтор', () => editSharedQueue({ kind: 'unloop' })]);
         }
         if (!current && controllable && !track.optimistic && snapshot.supportsSelectionLoop) {
           const tracks = queueSelection.picked(content, track.id);
@@ -705,6 +705,10 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
     }
     const heading = el('div', 'queue-heading');
     heading.append(el('h3', '', 'Далее · ' + upcoming.length));
+    if (controllable && snapshot.supportsQueueLoop && (current || snapshot.tracks.length)) {
+      heading.append(queueLoopButton(snapshot.loopingSelection, enabled =>
+        editSharedQueue({ kind: enabled ? 'loopQueue' : 'unloop' })));
+    }
     if (upcoming.length && canControl()) {
       const clear = el('button', 'queue-clear', 'Очистить очередь');
       clear.type = 'button';
@@ -826,7 +830,7 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
       for (const edit of snapshot.queueEvents || []) {
         if (who.seenQueueEvents.has(edit.id)) continue;
         who.seenQueueEvents.add(edit.id);
-        const messages = { loop:'включил повтор', unloop:'отключил повтор', clear:'очистил очередь', move:'переместил трек', remove:'удалил трек', add:'добавил трек',
+        const messages = { loopQueue:'зациклил очередь', loop:'включил повтор', unloop:'отключил повтор', clear:'очистил очередь', move:'переместил трек', remove:'удалил трек', add:'добавил трек',
           pause:'поставил на паузу', resume:'запустил воспроизведение', seek:'перемотал трек', previous:'включил предыдущий трек',
           next:'включил следующий трек', join:'вошёл в комнату', leave:'вышел из комнаты' };
         if (who.queueEventsReady) queueNotice(edit.sender + ' · ' + messages[edit.kind]

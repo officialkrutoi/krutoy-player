@@ -4359,6 +4359,24 @@ function updateQueueButton() {
   byId('close-queue').hidden = !queueOpen;
 }
 
+function setQueueLoop(enabled) {
+  const first = enabled ? queue.loopQueue() : queue.stopSelectionLoop();
+  media.loop = queue.repeat === 'one';
+  renderPlaybackModes();
+  if (first && !queue.current) playEntry(first);
+  else {
+    renderQueue();
+    updateTransport();
+  }
+}
+
+function queueLoopButton(enabled, change) {
+  const control = iconButton('repeat', enabled ? 'Отключить повтор' : 'Зациклить очередь', () => change(!enabled));
+  control.classList.add('queue-loop');
+  control.setAttribute('aria-pressed', String(enabled));
+  return control;
+}
+
 function paintQueue(content) {
   updateQueueButton();
   const layoutChanged = document.body.classList.contains('side-panel-open') !== queueOpen;
@@ -4377,7 +4395,7 @@ function paintQueue(content) {
   content.replaceChildren(history);
   history.hidden = !trackHistory.length;
   renderTrackHistory();
-  if (listeningRoom?.renderQueue(content)) return;
+  if (listeningRoom?.renderQueue(content, queueLoopButton)) return;
   if (active) {
     const current = node('div', 'queue-current');
     const description = node('div', 'list-text');
@@ -4399,6 +4417,7 @@ function paintQueue(content) {
   const upcoming = queue.upcoming;
   const heading = node('div', 'queue-heading');
   heading.append(node('h3', '', 'Далее · ' + upcoming.length));
+  if (queue.entries.length) heading.append(queueLoopButton(queue.loopingSelection, setQueueLoop));
   if (upcoming.length || queue.entries.length > 1) heading.append(button('queue-clear', 'Очистить очередь', () => {
     if (listeningRoom?.isHost()) return listeningRoom.editSharedQueue({ kind: 'clear' });
     queue.clearUpcoming();
@@ -4496,7 +4515,7 @@ function renderPlaybackModes() {
   repeat.dataset.mode = queue.repeat;
   repeat.innerHTML = icon(queue.repeat === 'one' ? 'repeatOne' : 'repeat');
   repeat.title = { off: 'Повтор выключен', all: 'Повтор очереди', one: 'Повтор одного трека' }[queue.repeat];
-  if (queue.loopingSelection) repeat.title = 'Отключить повтор выделенных';
+  if (queue.loopingSelection) repeat.title = 'Отключить повтор';
   repeat.setAttribute('aria-label', repeat.title);
 }
 
@@ -5422,8 +5441,8 @@ function toggleShuffle() {
 }
 byId('shuffle').addEventListener('click', toggleShuffle);
 byId('repeat').addEventListener('click', () => {
-  if (queue.loopingSelection) queue.stopSelectionLoop();
-  else queue.repeat = repeatModes[(repeatModes.indexOf(queue.repeat) + 1) % repeatModes.length];
+  if (queue.loopingSelection) return setQueueLoop(false);
+  queue.repeat = repeatModes[(repeatModes.indexOf(queue.repeat) + 1) % repeatModes.length];
   media.loop = queue.repeat === 'one';
   preferences.setItem('repeat', queue.repeat);
   renderPlaybackModes();
@@ -6638,10 +6657,8 @@ listeningRoom = setupListeningRoom({
   },
   queueNotice: showRoomNotice,
   applyQueueEdit(edit) {
-    if (edit.kind === 'unloop') {
-      if (queue.loopingSelection) byId('repeat').click();
-      return;
-    }
+    if (edit.kind === 'unloop') return setQueueLoop(false);
+    if (edit.kind === 'loopQueue') return setQueueLoop(true);
     if (edit.kind === 'loop') return loopTracks([], new Set(edit.tracks.map(Number)));
     if (edit.kind === 'previous' && queue.loopingSelection) return move(-1);
     if (edit.kind === 'next') return playEntry(roomNextEntry());

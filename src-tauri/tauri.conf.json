@@ -1,6 +1,6 @@
 {
   "productName": "Крутой Player",
-  "version": "0.10.9-dev.9",
+  "version": "0.10.9-dev.10",
   "identifier": "local.music.player",
   "build": {
     "frontendDist": "../ui",

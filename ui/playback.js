@@ -11,7 +11,20 @@ export class PlaybackQueue {
   get repeat() { return this.loopingSelection ? 'all' : this.#repeat; }
   set repeat(mode) { this.#repeat = mode; }
 
-  stopSelectionLoop() { this.#loopIds = undefined; }
+  #wholeQueue = false;
+
+  stopSelectionLoop() {
+    this.#loopIds = undefined;
+    this.#wholeQueue = false;
+  }
+
+  loopQueue() {
+    const entries = this.entries.slice(Math.max(0, this.position));
+    if (!entries.length) return;
+    this.#loopIds = new Set(entries.map(entry => entry.id));
+    this.#wholeQueue = true;
+    return entries[0];
+  }
 
   loopSelection(tracks, ids = new Set()) {
     const picked = this.upcoming.filter(entry => ids.has(entry.id));
@@ -22,6 +35,7 @@ export class PlaybackQueue {
       this.insert(tracks, this.position + 1, false);
     }
     const entries = this.entries.slice(this.position + 1, this.position + 1 + (picked.length || tracks.length));
+    this.#wholeQueue = false;
     this.#loopIds = new Set(entries.map(entry => entry.id));
     return this.select(entries[0].id);
   }
@@ -94,6 +108,7 @@ export class PlaybackQueue {
 
   insert(tracks, position = this.entries.length, manual = true) {
     const entries = tracks.map(track => this.#entry(track, manual));
+    if (this.#wholeQueue) for (const entry of entries) this.#loopIds.add(entry.id);
     const neighbor = this.entries[position];
     this.entries.splice(position, 0, ...entries);
     const originalPosition = neighbor ? this.#original.indexOf(neighbor.id) : this.#original.length;
