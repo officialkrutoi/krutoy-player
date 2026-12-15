@@ -517,6 +517,8 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
           const announce = who.announced !== track.id;
           who.announced = track.id;
           onRoomTrack(track, track.cover ? asset(who, 'cover', track.id) : null, announce);
+        } else {
+          onRoomTrack(null, null);
         }
       }
       updatePreview();
@@ -640,6 +642,9 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
     const order = upcoming.map(track => track.id);
     const controllable = canControl();
     function row(track, current) {
+      const remove = () => current ? editSharedQueue({ kind: 'removeCurrent', track: track.id })
+        : removeSelected(content, track.id);
+      const removable = controllable && !track.optimistic && (!current || snapshot.supportsRemoveCurrent);
       const element = el('div', 'queue-row room-queue-row');
       if (!current) element.dataset.queueTrack = queueTrackKey(track.title, track.artist);
       if (!current && track.optimistic) element.dataset.roomPendingEntry = track.id;
@@ -686,7 +691,7 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
           }
         }
         if (track.playable) actions.push(['Скачать трек', () => downloadTrack(track, asset(who, 'audio', track.id))]);
-        if (!current && controllable && !track.optimistic) actions.push(['Удалить из очереди', () => removeSelected(content, track.id)]);
+        if (removable) actions.push(['Удалить из очереди', remove]);
         void contextMenu(event, element, track, actions);
       });
       if (!current && controllable && !track.optimistic) {
@@ -709,7 +714,7 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
         return control;
       };
       if (track.playable) actions.append(actionButton('+', 'Скачать трек', () => downloadTrack(track, asset(who, 'audio', track.id))));
-      if (!current && controllable && !track.optimistic) actions.append(actionButton('×', 'Удалить из очереди', () => removeSelected(content, track.id)));
+      if (removable) actions.append(actionButton('×', 'Удалить из очереди', remove));
       if (actions.childElementCount) element.append(actions);
       return element;
     }
@@ -855,7 +860,7 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
         if (who.seenQueueEvents.has(edit.id)) continue;
         who.seenQueueEvents.add(edit.id);
         const messages = { cycleRepeat:'сменил режим повтора', loopFiles:'заменил цикл', loopQueue:'зациклил очередь', loop:'заменил цикл', unloop:'отключил цикл', clear:'очистил очередь', move:'переместил трек', remove:'удалил трек', add:'добавил трек',
-          pause:'поставил на паузу', resume:'запустил воспроизведение', seek:'перемотал трек', previous:'включил предыдущий трек',
+          removeCurrent:'удалил текущий трек', pause:'поставил на паузу', resume:'запустил воспроизведение', seek:'перемотал трек', previous:'включил предыдущий трек',
           next:'включил следующий трек', join:'вошёл в комнату', leave:'вышел из комнаты' };
         if (who.queueEventsReady) queueNotice(edit.sender + ' · ' + messages[edit.kind]
           + (edit.title ? ' · ' + edit.title : ''));

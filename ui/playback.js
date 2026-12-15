@@ -4,6 +4,8 @@ export class PlaybackQueue {
   #nextId = 0;
   #original = [];
   #lastShuffleStart;
+  #playedThisCycle = new Set();
+  #cycleLast;
   get loopingSelection() {
     return this.repeat !== 'off';
   }
@@ -13,8 +15,12 @@ export class PlaybackQueue {
   }
 
   setRepeat(mode) {
+    const changed = this.repeat !== mode;
     this.repeat = mode;
-    if (!this.loopingSelection || !this.entries.length) return;
+    if (!this.loopingSelection || !this.entries.length) {
+      if (changed) this.#resetCycle();
+      return;
+    }
     // Keep only the playing row and the visible queue. Earlier rows belong to history.
     if (this.position > 0) {
       this.entries = this.entries.slice(this.position);
@@ -23,6 +29,7 @@ export class PlaybackQueue {
       this.#original = this.#original.filter(id => live.has(id));
     }
 
+    if (changed) this.#resetCycle();
     return this.entries[0];
   }
 
@@ -32,7 +39,9 @@ export class PlaybackQueue {
     this.entries = picked.length ? picked : tracks.map(track => this.#entry(track, false));
     this.#original = this.entries.map(entry => entry.id);
     this.position = 0;
-    return this.loopQueue();
+    this.loopQueue();
+    this.#resetCycle();
+    return this.current;
   }
 
   constructor(shuffle, repeat) {
@@ -70,7 +79,8 @@ export class PlaybackQueue {
       this.position = 0;
       this.#shuffleUpcoming();
     }
-    if (this.loopingSelection && this.position > 0) return this.select(this.current.id);
+    if (this.loopingSelection && this.position > 0) this.select(this.current.id);
+    this.#resetCycle();
     return this.current;
   }
 
@@ -78,6 +88,7 @@ export class PlaybackQueue {
     this.entries = [this.#entry(current, false), ...upcoming.map(([track, manual]) => this.#entry(track, manual))];
     this.position = 0;
     this.#original = this.entries.map(entry => entry.id);
+    this.#resetCycle();
     return this.current;
   }
 
@@ -138,6 +149,7 @@ export class PlaybackQueue {
       this.entries = this.entries.slice(position).concat(this.entries.slice(0, position));
       this.position = 0;
     } else this.position = position;
+    this.#recordCycleEntry();
     return this.current;
   }
 
@@ -145,11 +157,25 @@ export class PlaybackQueue {
     this.removeUpcoming(new Set([id]));
   }
 
+  removeCurrent(id) {
+    if (this.current?.id !== id) return;
+    this.entries.splice(this.position, 1);
+    this.position--;
+    this.#forgetRemoved(new Set([id]));
+    return this.upcoming.find(entry => entry.track.roomTransfer?.state !== 'error');
+  }
+
   removeUpcoming(ids) {
     const removed = new Set(this.upcoming.filter(entry => ids.has(entry.id)).map(entry => entry.id));
     if (!removed.size) return;
     this.#replaceUpcoming(this.upcoming.filter(entry => !removed.has(entry.id)));
+    this.#forgetRemoved(removed);
+  }
+
+  #forgetRemoved(removed) {
     this.#original = this.#original.filter(id => !removed.has(id));
+    for (const id of removed) this.#playedThisCycle.delete(id);
+    if (removed.has(this.#cycleLast)) this.#cycleLast = Array.from(this.#playedThisCycle).at(-1);
   }
 
   clearUpcoming() {
@@ -191,6 +217,33 @@ export class PlaybackQueue {
     return this.entries[this.position + step];
   }
 
+  next() {
+    const next = this.target(1);
+    if (!this.shuffle || this.repeat !== 'all' || !this.current || this.current.id !== this.#cycleLast) return next;
+
+    const playable = this.entries.filter(entry => entry.track.roomTransfer?.state !== 'error');
+    if (playable.length < 2 || playable.some(entry => !this.#playedThisCycle.has(entry.id))) return next;
+
+    // At the end of a full pass each playable entry already has a place in the previous order.
+    const playableIds = new Set(playable.map(entry => entry.id));
+    const previous = [...this.#playedThisCycle].filter(id => playableIds.has(id));
+    this.#shuffleFrom(0, playable);
+    if (playable.length > 2 && playable[0] === this.current) {
+      const other = 1 + Math.floor(Math.random() * (playable.length - 1));
+      [playable[0], playable[other]] = [playable[other], playable[0]];
+    }
+    if (playable.every((entry, index) => entry.id === previous[index])) {
+      const last = playable.length - 1;
+      [playable[last - 1], playable[last]] = [playable[last], playable[last - 1]];
+    }
+    // Leave the queue intact if the next entry still has to finish transferring.
+    if (playable[0].track.roomTransfer) return next;
+    this.entries = [...playable, ...this.entries.filter(entry => !playableIds.has(entry.id))];
+    this.position = 0;
+    this.#resetCycle();
+    return this.current;
+  }
+
   toggleShuffle() {
     this.shuffle = !this.shuffle;
     if (this.shuffle) {
@@ -198,6 +251,20 @@ export class PlaybackQueue {
     } else {
       const rank = new Map(this.#original.map((id, index) => [id, index]));
       this.#replaceUpcoming(this.upcoming.sort((a, b) => rank.get(a.id) - rank.get(b.id)));
+    }
+    this.#resetCycle();
+  }
+
+  #resetCycle() {
+    this.#playedThisCycle.clear();
+    this.#cycleLast = undefined;
+    this.#recordCycleEntry();
+  }
+
+  #recordCycleEntry() {
+    if (this.shuffle && this.repeat === 'all' && this.current && !this.#playedThisCycle.has(this.current.id)) {
+      this.#playedThisCycle.add(this.current.id);
+      this.#cycleLast = this.current.id;
     }
   }
 
@@ -213,10 +280,10 @@ export class PlaybackQueue {
     this.#shuffleFrom(this.position + 1);
   }
 
-  #shuffleFrom(start) {
-    for (let index = this.entries.length - 1; index > start; index--) {
+  #shuffleFrom(start, entries = this.entries) {
+    for (let index = entries.length - 1; index > start; index--) {
       const other = start + Math.floor(Math.random() * (index - start + 1));
-      [this.entries[index], this.entries[other]] = [this.entries[other], this.entries[index]];
+      [entries[index], entries[other]] = [entries[other], entries[index]];
     }
   }
 }

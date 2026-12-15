@@ -27,7 +27,6 @@ export function animateQueueChange(content, change) {
     });
   }
   const oldCurrent = content.querySelector('.queue-current');
-  const wasLooping = content.classList.contains('in-cycle');
   const previousMode = content.querySelector('.queue-loop')?.dataset.mode;
   const prior = visibleRows(true);
   const currentPosition = prior.find(item => item.row === oldCurrent);
@@ -39,12 +38,6 @@ export function animateQueueChange(content, change) {
   change();
   const current = content.querySelector('.queue-current');
   const looping = content.classList.contains('in-cycle');
-  if (looping !== wasLooping) {
-    content.querySelector('.queue-heading')?.animate([
-      { opacity: .35, transform: 'translateY(-5px)' },
-      { opacity: 1, transform: 'none' },
-    ], { duration: 230, easing: 'ease-out' });
-  }
   const repeatButton = content.querySelector('.queue-loop');
   if (previousMode && repeatButton && previousMode !== repeatButton.dataset.mode) {
     repeatButton.querySelector('svg')?.animate([{ opacity: .55 }, { opacity: 1 }],

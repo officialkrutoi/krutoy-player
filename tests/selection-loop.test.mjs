@@ -116,3 +116,59 @@ test('stale selection leaves queue unchanged and clearing a single-item loop dis
   assert.equal(q.current, only);
   assert.equal(q.target(1), undefined);
 });
+
+test('shuffle and repeat all change the order only after a full pass', t => {
+  const random = t.mock.method(Math, 'random', () => 0);
+  const q = new PlaybackQueue(true, 'all');
+  q.loopSelection(tracks.slice(0, 4));
+  const firstPass = [...q.entries];
+
+  for (const entry of firstPass.slice(1)) {
+    assert.equal(q.next(), entry);
+    q.select(entry.id);
+  }
+  const boundaryOrder = [...q.entries];
+  assert.equal(q.target(1), firstPass[0]);
+  assert.equal(q.target(-1), firstPass.at(-2));
+  assert.deepEqual(q.entries, boundaryOrder);
+  assert.equal(random.mock.callCount(), 0);
+
+  const secondPass = [q.next()];
+  assert.notEqual(secondPass[0], firstPass.at(-1));
+  q.select(secondPass[0].id);
+  for (let i = 1; i < firstPass.length; i++) {
+    const entry = q.next();
+    secondPass.push(q.select(entry.id));
+  }
+  assert.equal(secondPass.length, new Set(secondPass).size);
+  assert.deepEqual(new Set(secondPass), new Set(firstPass));
+  assert.notDeepEqual(secondPass, firstPass);
+});
+
+test('next leaves the queue in place with shuffle and repeat off or one', t => {
+  const random = t.mock.method(Math, 'random', () => 0);
+  for (const mode of ['off', 'one']) {
+    const q = new PlaybackQueue(true, mode);
+    q.restore(tracks[0], tracks.slice(1, 4).map(track => [track, false]));
+    for (const entry of q.upcoming) q.select(entry.id);
+    const order = [...q.entries];
+    assert.equal(q.next(), mode === 'off' ? undefined : q.target(1));
+    assert.deepEqual(q.entries, order);
+  }
+  assert.equal(random.mock.callCount(), 0);
+});
+
+test('removing the playing entry advances to its successor without requeuing it', () => {
+  for (const mode of ['off', 'one', 'all']) {
+    const q = new PlaybackQueue(false, mode);
+    q.start(tracks.slice(0, 3));
+    const [first, removed, successor] = q.entries;
+    q.select(removed.id);
+    assert.equal(q.removeCurrent(removed.id), successor);
+    assert.equal(q.select(successor.id), successor);
+    assert.equal(q.current, successor);
+    assert.equal(q.target(-1), first);
+    assert.equal(q.target(1), mode === 'off' ? undefined : first);
+    assert.deepEqual(new Set(q.entries), new Set([first, successor]));
+  }
+});

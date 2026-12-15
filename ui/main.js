@@ -3494,7 +3494,7 @@ importDialog.addEventListener('close', async () => {
 
 function replaceArt(id, track, previewUrl) {
   const previous = byId(id);
-  const next = artwork(null, track.album || track.title, id, previous.localName);
+  const next = artwork(null, track.album || track.title || '', id, previous.localName);
   next.id = id;
   next.hidden = previous.hidden;
   if (id === 'mini-art') {
@@ -4265,8 +4265,8 @@ for (const control of document.querySelectorAll('.transport-track, .now-content,
 }
 
 function move(step) {
-  if (listeningRoom?.isGuest()) return;
-  let entry = queue.target(step);
+  if (!native || listeningRoom?.isGuest()) return;
+  let entry = step === 1 ? queue.next() : queue.target(step);
   if (entry?.track.roomTransfer?.state === 'error') {
     for (let i = queue.entries.indexOf(entry) + step; i >= 0 && i < queue.entries.length; i += step) {
       if (queue.entries[i].track.roomTransfer?.state !== 'error') { entry = queue.entries[i]; break; }
@@ -4369,6 +4369,56 @@ function removeQueueSelection(content, fallback) {
   }
   renderQueue();
   updateTransport();
+}
+
+function removePlayingEntry(id) {
+  if (listeningRoom?.isHost()) return listeningRoom.editSharedQueue({ kind: 'removeCurrent', track: String(id) });
+  applyPlayingRemoval(id);
+}
+
+function applyPlayingRemoval(id) {
+  if (!active || queue.current?.id !== id) return;
+  const next = queue.removeCurrent(id);
+  if (next && !next.track.roomTransfer) return playEntry(next);
+
+  pausePlayback();
+  pendingPlayback = undefined;
+  active = null;
+  historyPending = false;
+  if (roomNavigation) roomNavigation.played = null;
+  lastTrackToRestore = null;
+  preferences.removeItem(lastTrackKey);
+  preferences.removeItem('player-queue');
+  media.removeAttribute('src');
+  media.load();
+  closeTrackPage();
+  if (document.body.classList.contains('clip-fullscreen')) void setFullscreen(false);
+  video.hidden = true;
+  byId('now-art').hidden = false;
+  playingFrameRequest?.abort();
+  playingArtwork = null;
+  replaceArt('now-art', {}, null);
+  replaceArt('mini-art', {}, null);
+  setTrackAccent(null);
+  byId('mini-title').textContent = 'Трек не выбран';
+  byId('now-title').textContent = 'Ничего не играет';
+  byId('mini-artist').textContent = '';
+  byId('mini-artist').disabled = true;
+  byId('now-artist').textContent = 'Выбери трек в медиатеке';
+  byId('now-artist').disabled = true;
+  byId('now-open-cover').hidden = byId('now-album').hidden = true;
+  byId('open-current-track').disabled = true;
+  byId('playback-error').textContent = '';
+  byId('room-local-sender').textContent = '';
+  byId('room-mini-download').hidden = true;
+  if (navigator.mediaSession) navigator.mediaSession.metadata = null;
+  waveformRevision++;
+  waveformPeaks = [];
+  normalization.setAnalysis(null, true);
+  for (const row of panel.querySelectorAll('[data-track].active')) row.classList.remove('active');
+  renderQueue();
+  updateTransport();
+  if (next) playEntry(next);
 }
 
 function currentBroadcastCaption() {
@@ -4477,12 +4527,16 @@ function paintQueue(content) {
     const description = node('div', 'list-text');
     const artist = labelFor(active);
     current.dataset.queueTrack = queueTrackKey(active.title, artist);
-    current.dataset.queueCurrentEntry = String(queue.current?.id ?? '');
+    const entryId = queue.current?.id;
+    current.dataset.queueCurrentEntry = String(entryId ?? '');
     description.append(node('small', 'queue-current-broadcast', currentBroadcastCaption()), ...queueTrackLinks(active, artist));
     current.append(clipArtwork(active, active.album || active.title), description);
     const track = active;
+    const remove = () => removePlayingEntry(entryId);
+    if (entryId !== undefined) current.append(iconButton('close', 'Удалить из очереди', remove));
     current.addEventListener('contextmenu', event => {
       const actions = [...queueActions([track]), ...downloadActions(track), ...(!track.roomUrl ? [explorerAction(track)] : [])];
+      if (entryId !== undefined) actions.push(['Удалить из очереди', remove]);
       if (track.roomUrl) void openSavedTrackContext(event, current, track, actions);
       else if (actions.length) openContext(event, current, actions);
     });
@@ -6734,11 +6788,12 @@ listeningRoom = setupListeningRoom({
       return;
     }
     if (edit.kind === 'cycleRepeat') return cycleRepeat();
+    if (edit.kind === 'removeCurrent') return applyPlayingRemoval(Number(edit.track));
     if (edit.kind === 'unloop') return setRepeatMode('off');
     if (edit.kind === 'loopQueue') return setRepeatMode('all');
     if (edit.kind === 'loop') return loopTracks([], new Set(edit.tracks.map(Number)));
     if (edit.kind === 'previous' && queue.loopingSelection) return move(-1);
-    if (edit.kind === 'next') return playEntry(roomNextEntry());
+    if (edit.kind === 'next') return playEntry(queue.loopingSelection ? queue.next() : roomNextEntry());
     if (edit.kind === 'previous') return playRoomPrevious(roomNavigation?.previous.pop());
     if (edit.kind === 'seek') {
       if (String(queue.current?.id) === edit.track) seekTo(edit.position);
@@ -6789,6 +6844,13 @@ listeningRoom = setupListeningRoom({
   previewCover: previewCoverUrl,
   onRoomTrack(track, cover, announce = true) {
     setTrackAccent(cover);
+    if (!track) {
+      roomStatusTrack = undefined;
+      if (navigator.mediaSession) navigator.mediaSession.metadata = null;
+      byId('room-mini-download').hidden = true;
+      byId('room-sender').textContent = '';
+      return;
+    }
     if (navigator.mediaSession) {
       navigator.mediaSession.metadata = new MediaMetadata({ title: track.title, artist: track.artist || '' });
     }

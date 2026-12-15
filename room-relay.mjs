@@ -93,6 +93,7 @@ function publicState(room, host = false, guestKey) {
     supportsSelectionLoop: true,
     supportsQueueLoop: true,
     supportsRepeatMode: true,
+    supportsRemoveCurrent: true,
     repeatMode: playback.repeatMode || (playback.loopingSelection ? 'all' : 'off'),
     supportsLoopFiles: true,
     loopingSelection: Boolean(playback.loopingSelection),
@@ -387,8 +388,9 @@ const server = createServer(async (req, res) => {
       const ids = new Set(room.tracks.keys());
       if (edit?.kind !== 'loop') ids.delete(room.playback.current);
       const seek = edit?.kind === 'seek';
+      const removeCurrent = edit?.kind === 'removeCurrent';
       const step = ['previous', 'next'].includes(edit?.kind);
-      const playback = seek || ['pause', 'resume', 'unloop'].includes(edit?.kind)
+      const playback = seek || removeCurrent || ['pause', 'resume', 'unloop'].includes(edit?.kind)
         || (['loopQueue', 'cycleRepeat'].includes(edit?.kind) && Boolean(room.playback.current));
       const needsTracks = ['remove', 'move', 'loop'].includes(edit?.kind);
       const tracks = new Set(Array.isArray(edit?.tracks) ? edit.tracks : [edit?.track]);
@@ -397,6 +399,7 @@ const server = createServer(async (req, res) => {
         || (step && !(edit.kind === 'next' ? room.playback.canNext : room.playback.canPrevious))
         || (needsTracks && (!tracks.size || tracks.size > ids.size || [...tracks].some(id => !ids.has(id))))
         || (edit.kind === 'move' && (!ids.has(edit.anchor) || tracks.has(edit.anchor)))
+        || (removeCurrent && edit.track !== room.playback.current)
         || (seek && (edit.track !== room.playback.current || !Number.isFinite(edit.position) || edit.position < 0))) {
         return reply(409, { error: 'Очередь уже изменилась.' });
       }
