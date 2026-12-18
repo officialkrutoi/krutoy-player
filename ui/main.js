@@ -132,26 +132,18 @@ let view = 'tracks';
 let selectedGroup = null;
 let artistDiscography = false;
 let albumBackArtist = null;
-const trackOrder = preferences.getItem('trackOrder') || 'title';
+const trackOrder = savedSort('trackOrder') || 'title';
 let allTracks = [];
 let translations = new Map();
 let translationJob = Promise.resolve();
-let order = preferences.getItem('albumOrder') || 'title';
+let order = savedSort('albumOrder') || 'title';
 const pinnedArtists = new Set(JSON.parse(preferences.getItem('pinned-artists') || '[]'));
 const artistVisits = new Map(Object.entries(JSON.parse(preferences.getItem('artist-visits') || '{}')));
-const randomOption = ['random', 'Рандом'];
-const randomSeed = crypto.getRandomValues(new Uint32Array(1))[0];
-const randomRanks = new Map();
-function randomRank(key) {
-  if (randomRanks.has(key)) return randomRanks.get(key);
-  let hash = randomSeed;
-  for (let i = 0; i < key.length; i++) hash = Math.imul(hash ^ key.charCodeAt(i), 16777619);
-  hash = Math.imul(hash ^ (hash >>> 16), 0x7feb352d);
-  hash = Math.imul(hash ^ (hash >>> 15), 0x846ca68b);
-  const rank = (hash ^ (hash >>> 16)) >>> 0;
-  randomRanks.set(key, rank);
-  return rank;
+function savedSort(key) {
+  const value = preferences.getItem(key);
+  return value === 'random' ? null : value;
 }
+
 const defaultPinsFirst = preferences.getItem('library-show-pins') !== 'false';
 const browsePinKey = (category = view) => 'browse-' + browseView(category) + '-pins-first';
 
@@ -167,7 +159,7 @@ function syncPinOrderButton(id, enabled) {
 }
 const combineLibraryReleases = byId('library-combine-releases');
 combineLibraryReleases.checked = preferences.getItem('library-combine-releases') === 'true';
-const albumOrders = [['recent', 'Недавние'], ['added', 'Недавно добавленные'], ['title', 'По алфавиту'], ['artist', 'По автору'], ['year', 'По дате выпуска'], randomOption];
+const albumOrders = [['recent', 'Недавние'], ['added', 'Недавно добавленные'], ['title', 'По алфавиту'], ['artist', 'По автору'], ['year', 'По дате выпуска']];
 const albumPlays = new Map(Object.entries(JSON.parse(preferences.getItem('album-plays') || '{}')));
 let albumsByTrack = new Map();
 let scanning = false;
@@ -542,7 +534,6 @@ function sortedAlbums(sort = order, pinsFirst = pinOrderEnabled(browsePinKey()))
       const rank = (pinnedAlbumOrder.get(a.id) ?? Infinity) - (pinnedAlbumOrder.get(b.id) ?? Infinity);
       if (rank) return rank;
     }
-    if (sort === 'random') return randomRank(a.id) - randomRank(b.id);
     if (sort === 'recent') {
       const difference = (albumPlays.get(b.id) || 0) - (albumPlays.get(a.id) || 0);
       if (difference) return difference;
@@ -679,7 +670,7 @@ try {
   pinnedAlbumOrder = new Map(JSON.parse(preferences.getItem('pinned-album-order') || '[]').map((id, index) => [id, index]));
 } catch {}
 const playlists = JSON.parse(preferences.getItem('user-playlists') || '[]');
-let playlistOrder = preferences.getItem('playlistOrder') || 'recent';
+let playlistOrder = savedSort('playlistOrder') || 'recent';
 let libraryMode = 'albums';
 let playlistId = null;
 let playingPlaylistId = null;
@@ -954,6 +945,13 @@ function playlistActions(paths) {
   const actions = [['Создать плейлист', () => editPlaylist(paths)]];
   if (playlists.length && paths.length) actions.push(['Добавить в плейлист', () => editPlaylist(paths, true)]);
   return actions;
+}
+
+function trackPlaylistActions(tracks) {
+  const paths = [...new Set(tracks.map(track => track.roomUrl || track.roomTransfer
+    ? localRoomTrack(track)?.path : track.path))];
+  if (!paths.length || paths.some(path => !libraryTrackIndex.has(path))) return [];
+  return playlistActions(paths);
 }
 
 function deletePlaylists(items) {
@@ -1233,14 +1231,24 @@ function openQueueTrack(track, key) {
   search.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-function queueTrackLinks(track, artist) {
+function queueTrackLinks(track, artist, replay) {
   return [['title', track.title], ['artist', artist || 'Неизвестный исполнитель']].map(([key, text]) => {
     const link = button('text-link copy-name queue-link', '', event => {
       if (event.ctrlKey || event.shiftKey) return;
+      if (replay && event.detail === 2) {
+        clearTimeout(timer);
+        return replay(event);
+      }
       const selectedText = link.ownerDocument.getSelection();
       if (selectedText && !selectedText.isCollapsed && selectedText.containsNode(link, true)) return;
-      openQueueTrack(track, key);
+      if (replay && event.detail === 1) {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          if (link.isConnected) openQueueTrack(track, key);
+        }, 300);
+      } else openQueueTrack(track, key);
     });
+    let timer;
     link.dataset.queueLink = key;
     link.append(node(key === 'title' ? 'strong' : 'small', '', text));
     return link;
@@ -1545,7 +1553,6 @@ function renderLibrary() {
     items.sort((a, b) => {
       if (pinsFirst && Boolean(a.playlist.pinned) !== Boolean(b.playlist.pinned)) return a.playlist.pinned ? -1 : 1;
       const name = () => collator.compare(a.playlist.name, b.playlist.name);
-      if (playlistOrder === 'random') return randomRank(a.playlist.id) - randomRank(b.playlist.id);
       if (playlistOrder === 'recent') return (b.playlist.opened || 0) - (a.playlist.opened || 0) || name();
       if (playlistOrder === 'added') return (b.playlist.created || 0) - (a.playlist.created || 0) || b.index - a.index;
       if (playlistOrder === 'artist') return collator.compare(a.artist, b.artist) || name();
@@ -1875,6 +1882,10 @@ function trackList(tracks, { pageSize = 150, moreLabel = 'Показать ещ�
       if (autoLoad) trackLoadObserver.observe(more);
     } else if (autoLoad) trackLoadObserver.unobserve(more);
   }
+  list.addEventListener('reveal-track', event => {
+    const index = tracks.findIndex(track => track.path === event.detail);
+    while (index >= rendered) appendBatch();
+  });
   appendBatch();
   return list;
 }
@@ -2224,7 +2235,6 @@ void listeningJournal.savedMoods.then(saved => {
 function sortTracks(tracks, sort = trackOrder, pinsFirst = pinOrderEnabled(browsePinKey())) {
   const sorted = [...tracks];
   if (sort === 'number-desc') sorted.reverse();
-  else if (sort === 'random') sorted.sort((a, b) => randomRank(a.path) - randomRank(b.path));
   else if (sort !== 'original' && sort !== 'number-asc') sorted.sort((a, b) => {
     if (sort.startsWith('duration-')) {
       const left = Number(a.duration) || 0;
@@ -2252,11 +2262,11 @@ function sortTracks(tracks, sort = trackOrder, pinsFirst = pinOrderEnabled(brows
 }
 
 function trackSorting(heading, tracks, key, fallback) {
-  const saved = preferences.getItem(key) || fallback;
+  const saved = savedSort(key) || fallback;
   const order = saved === 'title' ? 'title-asc' : saved;
-  const options = [['', 'По умолчанию'], ['artist', 'По исполнителю'], ['album', 'По альбому'], ['date', 'Сначала новые'], ['plays', 'Часто прослушиваемые'], randomOption];
+  const options = [['', 'По умолчанию'], ['artist', 'По исполнителю'], ['album', 'По альбому'], ['date', 'Сначала новые'], ['plays', 'Часто прослушиваемые']];
   const activeOption = options.some(([value]) => value === order) ? order : '';
-  const columnActive = !activeOption && Boolean(preferences.getItem(key)) && order !== fallback;
+  const columnActive = !activeOption && Boolean(savedSort(key)) && order !== fallback;
   if (columnActive) options.push(['column', 'По столбцу']);
   const picker = sortPicker('Порядок треков', options, columnActive ? 'column' : activeOption, value => {
     if (value) preferences.setItem(key, value);
@@ -2340,7 +2350,7 @@ function collectionPlay(tracks, label, getTracks = () => tracks) {
 }
 
 function addBannerPlay(hero, tracks, label, orderKey, defaultOrder) {
-  const getTracks = () => sortTracks(tracks, preferences.getItem(orderKey) || defaultOrder);
+  const getTracks = () => sortTracks(tracks, savedSort(orderKey) || defaultOrder);
   const control = createCollectionPlay('icon-button banner-play', label, getTracks, true, tracks.length);
   hero.classList.add('has-banner-play');
   hero.append(control);
@@ -2827,7 +2837,7 @@ function artistLayoutControls(prefix, label, area, grid, onSort) {
   size.parentElement.firstChild.textContent = 'Размер карточек ';
   size.max = '210';
   size.value = preferences.getItem(sizeKey) || '120';
-  const storedOrder = preferences.getItem(orderKey);
+  const storedOrder = savedSort(orderKey);
   const selectedOrder = storedOrder === 'artist' ? 'title' : storedOrder || 'recent';
   const selectedView = preferences.getItem(viewKey) || 'tiles';
   const orderName = prefix + '-order';
@@ -2945,7 +2955,6 @@ function renderArtistCatalog(content, groups, heading) {
   let regular = [];
   const ordered = new Map();
   function sortGroups(items, order) {
-    if (order === 'random') return [...items].sort((a, b) => randomRank(a.id) - randomRank(b.id));
     const online = order === 'listening' ? roomListeningForLocalArtists() : null;
     const listeningTimes = online ? new Map(items.map(group => [group.id, artistListeningSeconds(group, online)])) : null;
     const rank = group => order === 'recent' ? artistVisits.get(group.id) || 0
@@ -3067,7 +3076,7 @@ function artistDiscographySection(group, albums) {
   let order = 'year';
   function render() {
     const releases = albums.filter(album => !filter || releaseMode(album) === filter)
-      .sort((a,b) => order === 'random' ? randomRank(a.id) - randomRank(b.id) : (order === 'year' ? (Number(b.year) || 0) - (Number(a.year) || 0) : 0) || collator.compare(a.title,b.title));
+      .sort((a,b) => (order === 'year' ? (Number(b.year) || 0) - (Number(a.year) || 0) : 0) || collator.compare(a.title,b.title));
     for (const item of filters.children) item.setAttribute('aria-pressed', String(item.dataset.release === filter));
     for (const art of grid.querySelectorAll('.art')) clipFrameObserver.unobserve(art);
     grid.replaceChildren(releases.length ? albumGrid(releases, group.id, true) : node('p', 'library-empty', 'Релизы не найдены.'));
@@ -3078,7 +3087,7 @@ function artistDiscographySection(group, albums) {
     bindQueueMenu(control, () => albums.filter(album => !type || releaseMode(album) === type).flatMap(albumVisibleTracks));
     filters.append(control);
   }
-  actions.append(filters, sortPicker('Сортировка дискографии', [['year', 'По дате выпуска'], ['title', 'По алфавиту'], randomOption], order,
+  actions.append(filters, sortPicker('Сортировка дискографии', [['year', 'По дате выпуска'], ['title', 'По алфавиту']], order,
     value => { order = value; render(); }));
   section.append(actions, grid);
   render();
@@ -3750,17 +3759,17 @@ function currentCollectionKey() {
 function currentCollectionTracks() {
   if (view === 'albums') {
     const album = albums.find(item => item.id === selected || item.aliases?.includes(selected));
-    return sortTracks(filterSectionTracks(albumVisibleTracks(album)), preferences.getItem('albumTrackOrder') || 'original');
+    return sortTracks(filterSectionTracks(albumVisibleTracks(album)), savedSort('albumTrackOrder') || 'original');
   }
   if (view === 'artists') {
     const artist = groupTracks().find(item => item.id === selectedGroup);
     const tracks = filterSectionTracks(visibleLibraryTracks(artist?.tracks || []));
     const audio = tracks.filter(track => !track.video);
-    return sortTracks(audio.length ? audio : tracks, preferences.getItem(browseTrackSortKey()) || trackOrder);
+    return sortTracks(audio.length ? audio : tracks, savedSort(browseTrackSortKey()) || trackOrder);
   }
   const playlist = playlists.find(item => item.id === playlistId);
   const tracks = playlistTracks(playlist);
-  return sortTracks(tracks, preferences.getItem('playlistTrackOrder') || 'original');
+  return sortTracks(tracks, savedSort('playlistTrackOrder') || 'original');
 }
 
 function artistQueue(groups) {
@@ -3777,7 +3786,7 @@ function sectionTracks(category = view) {
     const matches = sectionMatcher();
     return sortedAlbums(order, pinsFirst).filter(album => matches(album.title, album.artist)).flatMap(albumVisibleTracks);
   }
-  const order = preferences.getItem(browseTrackSortKey(category)) || (category === 'tracks' ? 'number-asc' : trackOrder);
+  const order = savedSort(browseTrackSortKey(category)) || (category === 'tracks' ? 'number-asc' : trackOrder);
   const filter = tracks => {
     return category === view ? filterSectionTracks(tracks) : tracks;
   };
@@ -3868,6 +3877,8 @@ async function downloadRoomTrack(track, url) {
 let savedTrackMenuRequest = 0;
 async function openSavedTrackContext(event, control, track, actions) {
   if (event.defaultPrevented) return;
+  const local = localRoomTrack(track);
+  if (local) actions = [...actions, ...playlistActions([local.path])];
   const request = ++savedTrackMenuRequest;
   if (actions.length) openContext(event, control, actions);
   else event.preventDefault();
@@ -4092,17 +4103,19 @@ function renderTrackHistory() {
     const play = event => {
       if (track && !listeningRoom?.isGuest() && isTrackPlayClick(event)) startQueue(track, [track]);
     };
-    const replay = button('queue-track list-text', '', play);
+    const links = node('div', 'queue-track list-text');
     row.addEventListener('dblclick', event => {
       if (!event.target.closest('button')) play(event);
     });
-    replay.disabled = !track || Boolean(listeningRoom?.isGuest());
     if (track) {
       bindTrackLoop(row, () => [track]);
-      row.addEventListener('contextmenu', event => openContext(event, row, [...queueActions([track]), ...fileActions([track])]));
+      row.addEventListener('contextmenu', event => openContext(event, row, [
+        ...queueActions([track]), ...trackPlaylistActions([track]), explorerAction(track), ...fileActions([track]),
+      ]));
     }
-    replay.append(node('strong', '', entry.title), node('small', '', entry.artist));
-    row.append(cover, replay);
+    links.append(...queueTrackLinks(track || entry, track ? labelFor(track) : entry.artist,
+      track && !listeningRoom?.isGuest() ? play : null));
+    row.append(cover, links);
     return row;
   });
   const list = byId('track-history-items');
@@ -4236,7 +4249,7 @@ function playEntry(entry, { resume = true, position = 0, previousInRoom = false 
   byId('playback-error').textContent = '';
   const title = byId('now-title');
   title.title = title.textContent = byId('mini-title').textContent = track.title;
-  byId('now-title').classList.add('copy-name');
+  title.disabled = false;
   byId('open-current-track').disabled = false;
   byId('mini-artist').textContent = labelFor(track);
   byId('mini-artist').disabled = !artistsFor(track).length;
@@ -4375,19 +4388,21 @@ async function showMediaError() {
   }
 }
 
-for (const control of document.querySelectorAll('.transport-track, .now-content, #track-feature-art')) {
+for (const control of document.querySelectorAll('.transport-track, .now-content, #track-feature-art, #track-title, #track-artist, #track-album')) {
   control.addEventListener('contextmenu', event => {
     if (event.defaultPrevented) return;
     if (listeningRoom?.isGuest()) {
-      if (control.classList.contains('transport-track') && roomStatusTrack?.track) {
-        void openSavedTrackContext(event, control, roomStatusTrack.track, []);
+      if (roomStatusTrack?.track) {
+        const track = roomStatusTrack.track;
+        const actions = track.playable ? [['Скачать трек', () => listeningRoom.downloadCurrent()]] : [];
+        void openSavedTrackContext(event, control, track, actions);
       }
       return;
     }
     if (!active) return;
     const actions = [...queueActions([active]), ...downloadActions(active)];
     if (active.roomUrl) void openSavedTrackContext(event, control, active, actions);
-    else openContext(event, control, [...actions, trackPinAction([active.path]), explorerAction(active), ...fileActions([active])]);
+    else openContext(event, control, [...actions, ...trackPlaylistActions([active]), trackPinAction([active.path]), explorerAction(active), ...fileActions([active])]);
   });
 }
 
@@ -4529,6 +4544,8 @@ function applyPlayingRemoval(id) {
   setTrackAccent(null);
   byId('mini-title').textContent = 'Трек не выбран';
   byId('now-title').textContent = 'Ничего не играет';
+  byId('now-title').disabled = true;
+  byId('now-title').removeAttribute('title');
   byId('mini-artist').textContent = '';
   byId('mini-artist').disabled = true;
   byId('now-artist').textContent = 'Выбери трек в медиатеке';
@@ -4662,7 +4679,7 @@ function paintQueue(content) {
     const remove = () => removePlayingEntry(entryId);
     if (entryId !== undefined) current.append(iconButton('close', 'Удалить из очереди', remove));
     current.addEventListener('contextmenu', event => {
-      const actions = [...queueActions([track]), ...downloadActions(track), ...(!track.roomUrl ? [explorerAction(track), ...fileActions([track])] : [])];
+      const actions = [...queueActions([track]), ...downloadActions(track), ...(!track.roomUrl ? [...trackPlaylistActions([track]), explorerAction(track), ...fileActions([track])] : [])];
       if (entryId !== undefined) actions.push(['Удалить из очереди', remove]);
       if (track.roomUrl) void openSavedTrackContext(event, current, track, actions);
       else if (actions.length) openContext(event, current, actions);
@@ -4719,7 +4736,10 @@ function paintQueue(content) {
       }
       if (entry.track.roomUrl && !entry.track.roomTransfer) void openSavedTrackContext(event, row, entry.track, actions);
       else if (entry.track.roomUrl) openContext(event, row, actions);
-      else openContext(event, row, [...actions, explorerAction(entry.track), ...fileActions(picked.map(e => e.track))]);
+      else {
+        const tracks = picked.map(item => item.track);
+        openContext(event, row, [...actions, ...trackPlaylistActions(tracks), explorerAction(entry.track), ...fileActions(tracks)]);
+      }
     });
     const cover = clipArtwork(entry.track, entry.track.album);
     row.dataset.queueEntry = String(entry.id);
@@ -4876,7 +4896,7 @@ function libraryLayoutKey(setting, mode = libraryMode) {
 }
 
 function libraryReleaseOrder(mode = libraryMode) {
-  return mode === 'albums' ? order : preferences.getItem(libraryLayoutKey('order', mode)) || 'title';
+  return mode === 'albums' ? order : savedSort(libraryLayoutKey('order', mode)) || 'title';
 }
 
 function applyLibraryLayout() {
@@ -5666,8 +5686,21 @@ function togglePlayback() {
 byId('play').addEventListener('click', togglePlayback);
 byId('full-play').addEventListener('click', togglePlayback);
 byId('track-play').addEventListener('click', togglePlayback);
-byId('open-current-track').addEventListener('click', () => openTrackLocation(active, true));
-byId('now-title').addEventListener('click', () => openTrackLocation(active, true));
+function revealPlayingTrack() {
+  if (!active) return;
+  if (active.roomUrl) return openQueueTrack(active, 'title');
+  openTrackLocation(active, true);
+  const path = active.path;
+  requestAnimationFrame(() => {
+    for (const list of panel.querySelectorAll('.track-list')) {
+      list.dispatchEvent(new CustomEvent('reveal-track', { detail: path }));
+    }
+    const row = panel.querySelector('[data-track="' + CSS.escape(path) + '"]');
+    row?.scrollIntoView({ block: 'center', behavior: motionEnabled() ? 'smooth' : 'instant' });
+  });
+}
+byId('open-current-track').addEventListener('click', revealPlayingTrack);
+byId('now-title').addEventListener('click', revealPlayingTrack);
 byId('track-back').addEventListener('click', () => {
   rememberPagePosition();
   closeTrackPage(true);

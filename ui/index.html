@@ -147,7 +147,7 @@
           </div>
         </div>
         <div class="now-info">
-          <h3 id="now-title">Ничего не играет</h3>
+          <button type="button" id="now-title" class="copy-name" disabled>Ничего не играет</button>
           <button class="text-link" id="now-artist" type="button" disabled>Выбери трек в медиатеке</button>
         </div>
         <div class="playback-error" id="playback-error" role="status"></div>
@@ -155,7 +155,7 @@
       <div id="room-preview" class="now-content" hidden>
         <video id="room-audio" crossorigin="anonymous" playsinline preload="auto"></video>
         <img id="room-preview-cover" alt="" referrerpolicy="no-referrer" hidden>
-        <strong id="room-preview-title"></strong>
+        <button type="button" id="room-preview-title" disabled></button>
         <div class="full-controls" id="room-full-controls">
           <button class="icon-button" id="room-full-previous" type="button" aria-label="Предыдущий трек" data-icon="previous" disabled></button>
           <button class="icon-button" id="room-full-next" type="button" aria-label="Следующий трек" data-icon="next" disabled></button>

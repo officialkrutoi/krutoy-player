@@ -470,7 +470,10 @@ video { width: 100%; display: block; min-height: 120px; max-height: 380px; backg
 .full-controls .timeline > span { min-width: 5ch; text-align: center; font-variant-numeric: tabular-nums; }
 .full-track-buttons { display: flex; gap: 2px; }
 .full-controls .transport-volume { color: white; }
-.now-info h3 { font-size: 19px; margin: 16px 0 5px; overflow-wrap: anywhere; }
+#now-title { font-size: 19px; margin: 16px 0 5px; }
+#now-title, #room-preview-title { text-align: left; padding: 0; font-weight: 700; overflow-wrap: anywhere; }
+:is(#now-title, #room-preview-title):disabled { opacity: 1; }
+:is(#now-title, #room-preview-title, #open-current-track):enabled:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
 .now-info p { color: var(--muted); margin: 0; font-size: 13px; }
 .now-info .text-link { display: block; color: var(--muted); font-size: 13px; margin-top: 6px; }
 .now-info .text-link:not(:disabled):hover { color: var(--accent); }

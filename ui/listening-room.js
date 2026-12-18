@@ -503,6 +503,7 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
       if (who.identity !== identity) {
         who.identity = identity;
         byId('mini-title').textContent = byId('preview-title').textContent = track?.title || 'Трек не выбран';
+        byId('preview-title').disabled = byId('mini-title').disabled = !track;
         byId('mini-artist').textContent = track?.artist || 'Ведущий';
         for (const image of [byId('mini-cover'), byId('preview-cover')]) {
           image.hidden = !track?.cover;
@@ -1238,9 +1239,9 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
     else if (session.snapshot) applyPlayback(session, session.snapshot, 0);
     onTransportChange();
   }
-  for (const key of ['title', 'artist']) byId('mini-' + key).onclick = () => {
+  for (const id of ['mini-title', 'mini-artist', 'preview-title']) byId(id).onclick = () => {
     const track = session?.snapshot?.tracks.find(item => item.id === session.snapshot.current);
-    if (track) openTrack(track, key);
+    if (track) openTrack(track, id === 'mini-artist' ? 'artist' : 'title');
   };
 
   function removeSelected(content, fallback) {
