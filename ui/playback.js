@@ -39,7 +39,7 @@ export class PlaybackQueue {
     this.entries = picked.length ? picked : tracks.map(track => this.#entry(track, false));
     this.#original = this.entries.map(entry => entry.id);
     this.position = 0;
-    this.loopQueue();
+    this.setRepeat(this.entries.length === 1 ? 'one' : 'all');
     this.#resetCycle();
     return this.current;
   }
@@ -169,6 +169,15 @@ export class PlaybackQueue {
     const removed = new Set(this.upcoming.filter(entry => ids.has(entry.id)).map(entry => entry.id));
     if (!removed.size) return;
     this.#replaceUpcoming(this.upcoming.filter(entry => !removed.has(entry.id)));
+    this.#forgetRemoved(removed);
+  }
+
+  removeOtherEntries(ids) {
+    const current = this.current;
+    const removed = new Set(this.entries.filter(entry => entry !== current && ids.has(entry.id)).map(entry => entry.id));
+    if (!removed.size) return;
+    this.entries = this.entries.filter(entry => !removed.has(entry.id));
+    this.position = current ? this.entries.indexOf(current) : -1;
     this.#forgetRemoved(removed);
   }
 

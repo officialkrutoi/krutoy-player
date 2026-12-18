@@ -1027,3 +1027,13 @@ input, textarea, [contenteditable=true], .copy-name,
 #browse-content:has(.compact-collection:not([hidden])) .track-columns-item {
   position: sticky; top: 48px; z-index: 5; background: var(--panel);
 }
+
+.file-dialog { max-height: 90vh; overflow-y: auto; }
+.file-dialog p, .file-dialog pre { overflow-wrap: anywhere; }
+.file-dialog pre { white-space: pre-wrap; max-height: 32vh; overflow: auto; margin: 0; font: inherit; font-size: 13px; line-height: 1.65; }
+.file-dialog .file-fields { display: grid; gap: 12px; min-width: 0; }
+.file-dialog :is(label, input, form) { min-width: 0; }
+.file-dialog input::file-selector-button { background: var(--selection); border: none; border-radius: 5px; padding: 6px 10px; color: inherit; cursor: pointer; }
+.file-dialog .file-error { color: #ef7474; }
+.file-dialog :empty:is(.file-error, .file-fields) { display: none; }
+.album-context { max-height: calc(100vh - 8px); overflow-y: auto; }

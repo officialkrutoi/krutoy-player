@@ -172,3 +172,18 @@ test('removing the playing entry advances to its successor without requeuing it'
     assert.deepEqual(new Set(q.entries), new Set([first, successor]));
   }
 });
+
+test('deleting files removes past and future occurrences while preserving current playback', () => {
+  const q = new PlaybackQueue(false, 'off');
+  q.start([tracks[0], tracks[1], tracks[0], tracks[2]]);
+  const [past, current, repeated, next] = q.entries;
+  q.select(current.id);
+  q.removeOtherEntries(new Set([past.id, repeated.id]));
+  assert.equal(q.current, current);
+  assert.deepEqual(q.entries, [current, next]);
+  assert.equal(q.target(-1), undefined);
+  assert.equal(q.target(1), next);
+  q.setRepeat('all');
+  assert.equal(q.select(next.id), next);
+  assert.equal(q.target(1), current);
+});

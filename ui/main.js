@@ -105,6 +105,7 @@ const roomFullSeek = byId('room-full-seek');
 const fullVolume = byId('full-volume');
 const collator = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' });
 const viewNames = { albums: 'Мои альбомы', tracks: 'Медиатека', clips: 'Клипы', artists: 'Исполнители' };
+const manualAlbums = new Map(JSON.parse(preferences.getItem('manual-albums') || '[]'));
 const annotations = new Map(Object.entries(JSON.parse(preferences.getItem('trackAnnotations') || '{}')));
 const listeningJournal = createListeningJournal();
 const moodEstimates = new Map();
@@ -443,25 +444,27 @@ function organize(tracks, resolved) {
     const legacyArtist = normalize(albumCredit) === normalize(track.primaryArtist) ? track.primaryArtist
       : firstCredit(albumCredit) || track.primaryArtist;
     const folder = track.path.replace(/[\\/][^\\/]+$/, '');
-    const collection = track.albumFromFolder
-      || (normalize(track.album) === 'waila (likes)' && normalize(folder.split(/[\\/]/).at(-1)) === 'waila (likes)');
-    const directory = directoryReleases.get(track.path);
+    const manual = manualAlbums.get(track.path) === track.album;
+    const collection = !manual && (track.albumFromFolder
+      || (normalize(track.album) === 'waila (likes)' && normalize(folder.split(/[\\/]/).at(-1)) === 'waila (likes)'));
+    const directory = manual ? undefined : directoryReleases.get(track.path);
     const lead = resolved.get(track.path)?.[0];
     const artist = collection ? lead?.title || legacyArtist : aliases.get(artistKey(legacyArtist))?.title || legacyArtist;
     const id = JSON.stringify([normalize(track.album), normalize(artist || folder)]);
     const legacyId = JSON.stringify([normalize(track.album), normalize(legacyArtist || folder)]);
     const title = collection ? 'Все треки ' + (artist || '· неизвестный исполнитель') : track.album;
     const coverArtist = lead?.title || legacyArtist;
-    return { track, title, artist, collection, id, legacyId, coverArtist, directory, artistId: lead?.id || artistKey(coverArtist) };
+    return { track, manual, title, artist, collection, id, legacyId, coverArtist, directory, artistId: lead?.id || artistKey(coverArtist) };
   });
-  const planned = planCoverAlbums(entries.filter(entry => !entry.directory), names);
+  const planned = planCoverAlbums(entries.filter(entry => !entry.directory && !entry.manual), names);
   const redirects = new Map();
   for (const entry of entries) {
     const { track } = entry;
-    const inferred = entry.directory || planned.get(track.path);
+    const inferred = entry.manual ? entries.find(other => other.directory && normalize(other.directory.title) === normalize(track.album)
+      && normalize(other.directory.artist) === normalize(entry.artist))?.directory : entry.directory || planned.get(track.path);
     const { id, title, artist } = inferred || entry;
     if (!groups.has(id)) {
-      groups.set(id, { id, title, artist, collection: !inferred && entry.collection, directoryRelease: Boolean(entry.directory), aliases: [], cover: null, year: null, tracks: [], clips: new Map() });
+      groups.set(id, { id, title, artist, collection: !inferred && entry.collection, directoryRelease: Boolean(entry.directory || entry.manual && inferred), aliases: [], cover: null, year: null, tracks: [], clips: new Map() });
     }
     for (const previous of [entry.id, entry.legacyId]) {
       if (!redirects.has(previous)) redirects.set(previous, new Set());
@@ -522,7 +525,8 @@ function organize(tracks, resolved) {
     if (album.directoryRelease) {
       const fileName = track => track.path.split(/[\\/]/u).at(-1);
       const position = track => Number(/^\d{1,3}(?=[ ._-])/u.exec(fileName(track))?.[0]) || track.number || Infinity;
-      album.tracks.sort((a, b) => directoryReleases.get(a.path).disc - directoryReleases.get(b.path).disc
+      const disc = track => directoryReleases.get(track.path)?.disc || track.disc || 1;
+      album.tracks.sort((a, b) => disc(a) - disc(b)
         || position(a) - position(b) || collator.compare(fileName(a), fileName(b)));
     } else {
       album.tracks.sort((a, b) => a.disc - b.disc || (a.number || Infinity) - (b.number || Infinity) || collator.compare(a.title, b.title));
@@ -652,6 +656,7 @@ function albumButton(className, album, staysMounted = false, fromArtist = null) 
   control.addEventListener('contextmenu', event => {
     const group = pickedAlbums();
     const actions = [albumPinAction(group), ...queueActions(group.flatMap(albumVisibleTracks), { resolved: true }), ...playlistActions(group.flatMap(item => item.tracks.map(track => track.path)))];
+    actions.push(...fileActions(group.flatMap(albumVisibleTracks)));
     if (staysMounted) actions.push(['Выделить', () => selectItem({}, control.parentElement, control.dataset.selectionKey, [])]);
     openContext(event, control, actions);
   });
@@ -857,7 +862,9 @@ function openContext(event, control, actions) {
   const menu = byId('album-context');
   menu.replaceChildren(...actions.map(([label, action]) => button('', label, () => {
     closeAlbumContext();
-    action();
+    if (label === 'Удалить из очереди') {
+      fileDialog('Удалить из очереди?', 'Файлы останутся на диске.', 'Удалить', action);
+    } else action();
   })));
   menu.hidden = false;
   const rect = control.getBoundingClientRect();
@@ -954,6 +961,16 @@ function playlistActions(paths) {
   return actions;
 }
 
+function deletePlaylists(items) {
+  fileDialog('Удалить плейлисты?', 'Файлы останутся на диске.', 'Удалить', () => {
+    const ids = new Set(items.map(item => item.id));
+    for (let i = playlists.length - 1; i >= 0; i--) if (ids.has(playlists[i].id)) playlists.splice(i, 1);
+    preferences.setItem('user-playlists', JSON.stringify(playlists));
+    if (ids.has(playlistId)) openPlaylist(null);
+    else { renderLibrary(); renderMain(); }
+  }).append(node('pre', '', items.map(item => item.name).join('\n')));
+}
+
 function managePlaylist(playlist) {
   return [
     ...queueActions(playlistTracks(playlist)),
@@ -969,16 +986,164 @@ function managePlaylist(playlist) {
       playlists.push(copy);
       openPlaylist(copy.id);
     }],
-    ['Удалить плейлист', () => {
-      if (!window.confirm('Удалить плейлист «' + playlist.name + '»? Файлы треков останутся на диске.')) return;
-      const index = playlists.findIndex(item => item.id === playlist.id);
-      if (index < 0) return;
-      playlists.splice(index, 1);
-      preferences.setItem('user-playlists', JSON.stringify(playlists));
-      if (playlistId === playlist.id) openPlaylist(null);
-      else { renderLibrary(); renderMain(); }
-    }],
+    ['Удалить плейлист', () => deletePlaylists([playlist])],
   ];
+}
+
+function fileDialog(title, description, submitText, apply) {
+  const dialog = node('dialog', 'file-dialog');
+  const form = node('form', '');
+  const fields = node('div', 'file-fields');
+  const error = node('p', 'file-error');
+  error.role = 'alert';
+  const actions = node('div', 'dialog-actions');
+  const cancel = button('shortcut-key', 'Отмена', () => dialog.close());
+  const submit = node('button', 'accent-button', submitText);
+  submit.type = 'submit';
+  actions.append(cancel, submit);
+  form.append(node('h2', '', title), node('p', '', description), fields, error, actions);
+  dialog.append(form);
+  document.body.append(dialog);
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  dialog.addEventListener('cancel', event => { if (submit.disabled) event.preventDefault(); });
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    cancel.disabled = submit.disabled = true;
+    try { await apply(); dialog.close(); }
+    catch (reason) { error.textContent = reason.message || String(reason); }
+    finally { cancel.disabled = submit.disabled = false; }
+  };
+  dialog.showModal();
+  cancel.focus();
+  return fields;
+}
+
+function editMetadata(track) {
+  const changes = {};
+  const fields = fileDialog('Сведения о треке', track.path, 'Сохранить в файл', async () => {
+    const patch = {};
+    for (const [key, input] of Object.entries(changes)) {
+      if (input.value === input.defaultValue) continue;
+      if (!input.value.trim()) throw Error('Заполни изменённое поле');
+      patch[key] = input.value.trim();
+    }
+    const image = cover.files[0];
+    if (image) {
+      if (image.size > 12 * 1024 * 1024) throw Error('Выбери обложку до 12 МБ');
+      patch.cover = Array.from(new Uint8Array(await image.arrayBuffer()));
+    }
+    if (!Object.keys(patch).length) return;
+    await native.core.invoke('write_metadata', { path: track.path, changes: patch });
+    if (patch.album) {
+      manualAlbums.set(track.path, patch.album);
+      preferences.setItem('manual-albums', JSON.stringify([...manualAlbums]));
+    }
+    await scan();
+    const updated = libraryTrackIndex.get(track.path);
+    if (!updated) return;
+    const playing = active?.path === track.path;
+    if (playing) {
+      Object.assign(active, updated);
+      if (!updated.clip) delete active.clip;
+    }
+    for (const entry of queue.entries) if (entry.track.path === track.path) entry.track = playing ? active : updated;
+    for (const item of trackHistory) if (item.path === track.path) Object.assign(item, { title: updated.title, artist: labelFor(updated) });
+    preferences.setItem(trackHistoryKey, JSON.stringify(trackHistory));
+    if (playing) {
+      byId('now-title').title = byId('now-title').textContent = byId('mini-title').textContent = updated.title;
+      byId('mini-artist').textContent = labelFor(active);
+      byId('mini-artist').disabled = !artistsFor(active).length;
+      if (navigator.mediaSession) navigator.mediaSession.metadata = new MediaMetadata({
+        title: updated.title, artist: labelFor(active), album: updated.album || '',
+      });
+      updatePlayingArtwork(active, active.clip || active);
+      updateNowLinks();
+      updateTrackPage();
+      updateTransport();
+    }
+    renderQueue();
+    notify('Изменения сохранены в файле');
+  });
+  for (const [key, name] of [['title','Название'], ['artist','Исполнитель'], ['album','Альбом']]) {
+    const label = node('label', '', name);
+    const input = node('input', '');
+    input.defaultValue = track[key] || '';
+    input.maxLength = 500;
+    changes[key] = input;
+    label.append(input);
+    fields.append(label);
+  }
+  const cover = node('input', '');
+  cover.type = 'file';
+  cover.accept = 'image/jpeg,image/png';
+  const label = node('label', '', 'Новая обложка · JPG или PNG');
+  label.append(cover);
+  fields.append(label);
+  changes.title.focus();
+}
+
+function fileActions(items) {
+  const tracks = [...new Map(items.map(t => [t.path,t])).values()];
+  if (!native || !tracks.length || tracks.some(t => t.roomUrl || !libraryTrackIndex.has(t.path))) return [];
+  const actions = [];
+  if (tracks.length === 1) actions.push(['Изменить сведения', () => editMetadata(tracks[0])]);
+  actions.push(['Удалить с диска…', () => {
+    const paths = tracks.map(t => t.path);
+    const fields = fileDialog('Переместить в корзину?', 'Файлов на диске — ' + paths.length + '. Они также исчезнут из медиатеки и плейлистов.', 'В корзину', async () => {
+      const removed = new Set(await native.core.invoke('recycle_tracks', { paths }));
+      if (!removed.size) throw Error('Файлы остались на диске');
+      for (const playlist of playlists) playlist.paths = playlist.paths.filter(path => !removed.has(path));
+      preferences.setItem('user-playlists', JSON.stringify(playlists));
+      for (const path of removed) manualAlbums.delete(path);
+      preferences.setItem('manual-albums', JSON.stringify([...manualAlbums]));
+      queue.removeOtherEntries(new Set(queue.entries.filter(e => removed.has(e.track.path)).map(e => e.id)));
+      if (removed.has(queue.current?.track.path)) applyPlayingRemoval(queue.current.id);
+      for (let i = trackHistory.length - 1; i >= 0; i--) if (removed.has(trackHistory[i].path)) trackHistory.splice(i, 1);
+      preferences.setItem(trackHistoryKey, JSON.stringify(trackHistory));
+      selection.clear();
+      saveQueueState();
+      await scan();
+      renderQueue();
+      notify('Удалено файлов ' + removed.size + ' из ' + paths.length);
+    });
+    fields.append(node('pre', '', paths.join('\n')));
+  }]);
+  return actions;
+}
+
+// Snapshot before the first Ctrl click toggles individual selection.
+function bindLoopGesture(control, snapshot) {
+  let run;
+  control.addEventListener('click', event => {
+    if (!event.ctrlKey || event.shiftKey || event.altKey || !event.detail
+      || event.target.closest('.track-actions, .queue-row-actions, .icon-button')) return;
+    if (event.detail === 1) {
+      run = snapshot();
+      if (control.matches('.library-album, .queue-row[data-selection-key], [data-room-queue-id]')) return;
+      if (control.dataset.selectionKey) {
+        const scope = control.parentElement;
+        selectItem(event, scope, control.dataset.selectionKey, [...scope.querySelectorAll('[data-selection-key]')].map(item => item.dataset.selectionKey));
+      }
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (event.detail === 2) (run || snapshot())?.();
+  }, true);
+  control.addEventListener('dblclick', event => {
+    if (event.ctrlKey) { event.preventDefault(); event.stopImmediatePropagation(); }
+  }, true);
+}
+
+function bindTrackLoop(control, getTracks) {
+  bindLoopGesture(control, () => {
+    const tracks = getTracks();
+    return () => {
+      const action = queueActions(tracks, { resolved: true }).find(([label]) => label === 'Добавить в цикл');
+      if (action) void action[1]();
+      else notify(tracks.length ? 'Нет прав на управление очередью' : 'Нет треков для повтора');
+    };
+  });
 }
 
 function explorerAction(track) {
@@ -1370,7 +1535,7 @@ function renderLibrary() {
       queueDragSource(entry, () => selection.has(key) ? picked().flatMap(item => item.tracks) : tracks);
       entry.addEventListener('contextmenu', event => {
         const group = selection.has(key) ? picked() : [];
-        const actions = group.length > 1 ? queueActions(group.flatMap(item => item.tracks)) : managePlaylist(playlist);
+        const actions = group.length > 1 ? [...queueActions(group.flatMap(item => item.tracks)), ['Удалить плейлисты', () => deletePlaylists(group.map(item => item.playlist))]] : managePlaylist(playlist);
         openContext(event, entry, actions);
       });
       const labels = node('span', 'list-text');
@@ -1562,13 +1727,20 @@ function trackList(tracks, { pageSize = 150, moreLabel = 'Показать ещ�
     const key = 'track:' + track.path;
     item.dataset.selectionKey = key;
     item.dataset.selected = String(selection.has(key));
-    item.addEventListener('click', clearCentralSelection, true);
+    item.addEventListener('click', event => { if (!event.ctrlKey) clearCentralSelection(); }, true);
     item.addEventListener('contextmenu', event => {
       const picked = selection.has(key) ? tracks.filter(item => selection.has('track:' + item.path)) : [track];
       const paths = picked.map(item => item.path);
       const actions = [...queueActions(picked, { resolved: true }), ...playlistActions(paths)];
       if (!track.roomUrl) {
-        actions.push(trackPinAction(paths), explorerAction(track));
+        actions.push(trackPinAction(paths), explorerAction(track), ...fileActions(picked));
+        const list = view === 'playlists' && !search.value && playlists.find(p => p.id === playlistId);
+        if (list) actions.push(['Убрать из плейлиста', () => fileDialog('Убрать из «' + list.name + '»?', 'Выбрано треков — ' + paths.length + '. Файлы останутся на диске.', 'Убрать', () => {
+          list.paths = list.paths.filter(path => !paths.includes(libraryTrackIndex.get(path)?.duplicateBestPath || path));
+          preferences.setItem('user-playlists', JSON.stringify(playlists));
+          renderLibrary();
+          renderMain();
+        })]);
         if (paths.length === 1) actions.push(['Жанр и настроение', () => editTags(track)]);
       }
       openContext(event, item, actions);
@@ -1936,6 +2108,7 @@ function beginQueueDrag(control, tracks) {
 }
 
 function queueDragSource(control, getTracks) {
+  bindTrackLoop(control, getTracks);
   control.dataset.queueDragSource = '';
   control.addEventListener('pointerdown', event => {
     if (!canStartQueueDrag(control, event)) return;
@@ -2487,7 +2660,7 @@ function renderBrowse(hero, content, heading) {
         const query = sectionQueries.get('artists') || '';
         if (!createLibrarySearch(query, translations)(group.title, ...(group.aliases || []))) sectionQueries.delete('artists');
         notify('Закреплено: ' + group.title);
-      }), ...queueActions(group.tracks)]);
+      }), ...queueActions(group.tracks), ...fileActions(group.tracks)]);
     });
   }
   hero.append(title);
@@ -2610,6 +2783,8 @@ function searchArtistResults(artists) {
       clearCentralSelection();
       openArtist(artist.id);
     });
+    bindTrackLoop(card, () => selectionScope === grid && selection.has(key)
+      ? artistQueue(artists.filter((_, i) => selection.has(keys[i]))) : artist.tracks);
     card.dataset.artist = artist.id;
     card.dataset.selectionKey = key;
     card.dataset.selected = String(selection.has(key));
@@ -2618,7 +2793,7 @@ function searchArtistResults(artists) {
     card.addEventListener('contextmenu', event => {
       const ids = selectionScope === grid && selection.has(key)
         ? artists.filter((_, i) => selection.has(keys[i])).map(item => item.id) : [artist.id];
-      openContext(event, card, [artistPinAction(ids, updatePins), ...queueActions(artistQueue(artists.filter(item => ids.includes(item.id))))]);
+      openContext(event, card, [artistPinAction(ids, updatePins), ...queueActions(artistQueue(artists.filter(item => ids.includes(item.id)))), ...fileActions(artistQueue(artists.filter(item => ids.includes(item.id))))]);
     });
     grid.append(card);
   });
@@ -2786,6 +2961,7 @@ function renderArtistCatalog(content, groups, heading) {
 
   for (const group of groups) {
     const card = button('group-card', '', () => openArtist(group.id));
+    bindTrackLoop(card, () => group.tracks);
     card.dataset.artist = group.id;
     card.setAttribute('aria-label', group.title);
     card.title = group.title;
@@ -2793,7 +2969,7 @@ function renderArtistCatalog(content, groups, heading) {
     copy.append(node('strong', '', group.title), node('small', '', 'Треков: ' + group.tracks.length));
     card.append(artistAvatar(group), copy, artistPinBadge());
     card.addEventListener('contextmenu', event => {
-      openContext(event, card, [artistPinAction([group.id], refreshSections), ...queueActions(group.tracks)]);
+      openContext(event, card, [artistPinAction([group.id], refreshSections), ...queueActions(group.tracks), ...fileActions(group.tracks)]);
     });
     cards.set(group.id, card);
     ranking.set(group.id, group.tracks.reduce((rank, track) => {
@@ -3132,7 +3308,7 @@ function renderMain() {
     cover.addEventListener('click', showCover);
     for (const control of [cover, title]) {
       control.addEventListener('contextmenu', event => {
-        const actions = [albumPinAction([album]), ...queueActions(source, { resolved: true })];
+        const actions = [albumPinAction([album]), ...queueActions(source, { resolved: true }), ...fileActions(source)];
         openContext(event, control, actions);
       });
     }
@@ -3721,14 +3897,9 @@ async function downloadRoomTrack(track, url) {
   pendingRoomDownloads.add(url);
   try {
     const existing = await savedRoomTrackPath(track);
-    const confirmDuplicate = path => window.confirm('Похожий трек уже есть на диске. Скачать ещё одну копию?\n' + path);
-    if (existing && !confirmDuplicate(existing.path)) return;
-    const details = { ...roomDownloadDetails(track), url };
-    let result = await native.core.invoke('download_room_track', { ...details, allowDuplicate: Boolean(existing) });
-    if (result.existing) {
-      if (!confirmDuplicate(result.path)) return;
-      result = await native.core.invoke('download_room_track', { ...details, allowDuplicate: true });
-    }
+    if (existing) return notify('Уже есть на диске · ' + existing.path);
+    const result = await native.core.invoke('download_room_track', { ...roomDownloadDetails(track), url });
+    if (result.existing) return notify('Уже есть на диске · ' + result.path);
     notify('Скачано: ' + result.path);
     if (byId('settings-dialog').open) void refreshFolderStorage();
   } catch (error) { notify('Не удалось скачать: ' + error); }
@@ -3967,7 +4138,10 @@ function renderTrackHistory() {
       if (!event.target.closest('button')) play(event);
     });
     replay.disabled = !track || Boolean(listeningRoom?.isGuest());
-    if (track) row.addEventListener('contextmenu', event => openContext(event, row, queueActions([track])));
+    if (track) {
+      bindTrackLoop(row, () => [track]);
+      row.addEventListener('contextmenu', event => openContext(event, row, [...queueActions([track]), ...fileActions([track])]));
+    }
     replay.append(node('strong', '', entry.title), node('small', '', entry.artist));
     row.append(cover, replay);
     return row;
@@ -4260,7 +4434,7 @@ for (const control of document.querySelectorAll('.transport-track, .now-content,
     if (!active) return;
     const actions = [...queueActions([active]), ...downloadActions(active)];
     if (active.roomUrl) void openSavedTrackContext(event, control, active, actions);
-    else openContext(event, control, [...actions, trackPinAction([active.path]), explorerAction(active)]);
+    else openContext(event, control, [...actions, trackPinAction([active.path]), explorerAction(active), ...fileActions([active])]);
   });
 }
 
@@ -4532,10 +4706,11 @@ function paintQueue(content) {
     description.append(node('small', 'queue-current-broadcast', currentBroadcastCaption()), ...queueTrackLinks(active, artist));
     current.append(clipArtwork(active, active.album || active.title), description);
     const track = active;
+    bindLoopGesture(current, () => () => loopTracks([], new Set([entryId])));
     const remove = () => removePlayingEntry(entryId);
     if (entryId !== undefined) current.append(iconButton('close', 'Удалить из очереди', remove));
     current.addEventListener('contextmenu', event => {
-      const actions = [...queueActions([track]), ...downloadActions(track), ...(!track.roomUrl ? [explorerAction(track)] : [])];
+      const actions = [...queueActions([track]), ...downloadActions(track), ...(!track.roomUrl ? [explorerAction(track), ...fileActions([track])] : [])];
       if (entryId !== undefined) actions.push(['Удалить из очереди', remove]);
       if (track.roomUrl) void openSavedTrackContext(event, current, track, actions);
       else if (actions.length) openContext(event, current, actions);
@@ -4570,6 +4745,11 @@ function paintQueue(content) {
   function appendRow(entry, before = null) {
     const row = node('div', 'queue-row');
     const key = queueSelectionKey(entry);
+    bindLoopGesture(row, () => {
+      const ids = selectionScope === content && selection.has(key)
+        ? queue.upcoming.filter(e => selection.has(queueSelectionKey(e))).map(e => e.id) : [entry.id];
+      return () => loopTracks([], new Set(ids));
+    });
     row.dataset.selectionKey = key;
     row.dataset.selected = String(selection.has(key));
     row.addEventListener('click', event => {
@@ -4587,7 +4767,7 @@ function paintQueue(content) {
       }
       if (entry.track.roomUrl && !entry.track.roomTransfer) void openSavedTrackContext(event, row, entry.track, actions);
       else if (entry.track.roomUrl) openContext(event, row, actions);
-      else openContext(event, row, [...actions, explorerAction(entry.track)]);
+      else openContext(event, row, [...actions, explorerAction(entry.track), ...fileActions(picked.map(e => e.track))]);
     });
     const cover = clipArtwork(entry.track, entry.track.album);
     row.dataset.queueEntry = String(entry.id);
@@ -6770,6 +6950,7 @@ listeningRoom = setupListeningRoom({
   downloadTrack: downloadRoomTrack,
   contextMenu: openSavedTrackContext,
   queueSelection: {
+    bindLoopGesture,
     has: (content, id) => selectionScope === content && selection.has('room-queue:' + id),
     select: (event, content, id, order) => selectItem(event, content, 'room-queue:' + id, order.map(id => 'room-queue:' + id)),
     picked(content, fallback) {

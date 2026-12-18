@@ -6,6 +6,7 @@ mod desktop_features;
 mod discord_presence;
 mod discord_voice;
 mod media;
+mod library_files;
 mod taskbar;
 mod updater;
 mod waveform;
@@ -47,6 +48,44 @@ fn reveal_file(path: &str) -> Result<(), String> {
         return Err("Файл больше не найден на диске.".into());
     }
     let windows = std::env::var_os("SystemRoot").ok_or("Не найдена папка Windows.")?;
+    // Select in the existing Explorer view, including off-screen items.
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$p = $env:PLAYER_REVEAL
+$dir = [IO.Path]::GetDirectoryName($p)
+$name = [IO.Path]::GetFileName($p)
+try { $shell = New-Object -ComObject Shell.Application } catch {
+    & explorer.exe "/select,`"$p`""
+    exit
+}
+try {
+    Add-Type -Namespace Player -Name Focus -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h,int n);'
+} catch {}
+for ($i=0; $i -lt 24; $i++) {
+    $matched = $false
+    foreach ($w in $shell.Windows()) {
+        try {
+            if ($w.Document.Folder.Self.Path -ne $dir) { continue }
+            $matched = $true
+            $item = $w.Document.Folder.ParseName($name)
+            if (!$item) { continue }
+            $w.Document.SelectItem($item, 29)
+            try {
+                $h = [IntPtr]([long]$w.HWND)
+                if ([Player.Focus]::IsIconic($h)) { [void][Player.Focus]::ShowWindow($h,9) }
+                [void][Player.Focus]::SetForegroundWindow($h)
+            } catch {}
+            $w.Document.SelectItem($item, 29)
+            exit 0
+        } catch { continue }
+    }
+    if ($i -eq 0 -and !$matched) { $shell.Open($dir) }
+    Start-Sleep -Milliseconds 100
+}
+"#;
+    if Command::new(PathBuf::from(&windows).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+        .args(["-NoProfile","-NonInteractive","-Command",script]).env("PLAYER_REVEAL",path)
+        .creation_flags(0x08000000).spawn().is_ok() { return Ok(()); }
     Command::new(PathBuf::from(windows).join("explorer.exe"))
         .raw_arg(format!("/select,\"{}\"", path))
         .spawn().map(|_| ()).map_err(|e| e.to_string())
@@ -416,6 +455,7 @@ fn scan(app: &AppHandle, roots: Vec<String>, force: bool, request: u32) -> Libra
         scanned_roots.iter().any(|root| Path::new(key).starts_with(root))
     }).collect();
     let _ = database::write_library_cache(app, changed, removed);
+    library_files::remember(seen);
     library
 }
 
@@ -674,6 +714,8 @@ fn main() {
             telegram::telegram_token,
             telegram::telegram_request,
             desktop_features::notify_track,
+            library_files::write_metadata,
+            library_files::recycle_tracks,
             desktop_features::download_room_track,
             desktop_features::find_room_download,
             desktop_features::reveal_room_download,

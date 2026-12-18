@@ -646,6 +646,13 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
         : removeSelected(content, track.id);
       const removable = controllable && !track.optimistic && (!current || snapshot.supportsRemoveCurrent);
       const element = el('div', 'queue-row room-queue-row');
+      if (controllable && !track.optimistic && snapshot.supportsSelectionLoop && (!current || snapshot.supportsLoopFiles)) {
+        queueSelection.bindLoopGesture(element, () => {
+          const tracks = current ? [track.id] : queueSelection.picked(content, track.id);
+          const ready = new Set(snapshot.tracks.filter(item => item.playable).map(item => item.id));
+          return () => { if (tracks.length && tracks.every(id => ready.has(id))) void editSharedQueue({ kind: 'loop', tracks }); };
+        });
+      }
       if (!current) element.dataset.queueTrack = queueTrackKey(track.title, track.artist);
       if (!current && track.optimistic) element.dataset.roomPendingEntry = track.id;
       if (!current && !track.optimistic) {

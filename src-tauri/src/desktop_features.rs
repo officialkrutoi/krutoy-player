@@ -249,6 +249,15 @@ fn find_download_in(folder: &std::path::Path, title: &str, extension: &str) -> O
     }).min_by_key(|(number, _)| *number).map(|(_, path)| path)
 }
 
+fn find_saved(folder: &std::path::Path, title: &str, extension: &str) -> Option<std::path::PathBuf> {
+    find_download_in(folder, title, extension).or_else(|| {
+        fs::read_dir(folder.parent()?).ok()?.filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .map(|entry| entry.path()).filter(|path| path != folder)
+            .find_map(|path| find_download_in(&path, title, extension))
+    })
+}
+
 #[tauri::command]
 pub async fn find_room_download(
     window: WebviewWindow, root: Option<String>, title: String, sender: String, extension: String,
@@ -256,13 +265,7 @@ pub async fn find_room_download(
     if window.label() != "main" { return Err("Загрузки доступны из главного окна.".into()); }
     let (folder, title, extension) = room_download_destination(&window, root, &title, &sender, &extension)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let path = find_download_in(&folder, &title, &extension).or_else(|| {
-            let root = folder.parent()?;
-            fs::read_dir(root).ok()?.filter_map(Result::ok)
-                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-                .map(|entry| entry.path()).filter(|path| path != &folder)
-                .find_map(|path| find_download_in(&path, &title, &extension))
-        });
+        let path = find_saved(&folder, &title, &extension);
         path.map(|path| path.to_string_lossy().into_owned())
     }).await.map_err(|error| error.to_string())
 }
@@ -282,36 +285,96 @@ pub struct RoomDownload {
     existing: bool,
 }
 
+fn save_room_download(
+    folder: &std::path::Path, title: &str, extension: &str,
+    transfer: impl FnOnce(fs::File) -> Result<(), String>,
+) -> Result<RoomDownload, String> {
+    static DOWNLOAD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = DOWNLOAD.lock().map_err(|e| e.to_string())?;
+    if let Some(path) = find_saved(folder, title, extension) {
+        return Ok(RoomDownload { path: path.to_string_lossy().into_owned(), existing: true });
+    }
+    fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    let output = folder.join(format!("{title}{extension}"));
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_nanos();
+    let temporary = folder.join(format!(".player-download-{}-{stamp}.part", std::process::id()));
+    let file = fs::OpenOptions::new().write(true).create_new(true).open(&temporary).map_err(|e| e.to_string())?;
+    let result = (|| {
+        transfer(file)?;
+        // Publish only a complete file, without overwriting one created by another process.
+        use windows::{core::HSTRING, Win32::Storage::FileSystem::MoveFileW};
+        if let Err(error) = unsafe {
+            MoveFileW(&HSTRING::from(temporary.as_os_str()), &HSTRING::from(output.as_os_str()))
+        } {
+            if let Some(path) = find_saved(folder, title, extension) {
+                return Ok(RoomDownload { path: path.to_string_lossy().into_owned(), existing: true });
+            }
+            return Err(error.to_string());
+        }
+        Ok(RoomDownload { path: output.to_string_lossy().into_owned(), existing: false })
+    })();
+    if temporary.exists() { let _ = fs::remove_file(&temporary); }
+    result
+}
+
 #[tauri::command]
 pub async fn download_room_track(
-    window: WebviewWindow, url: String, root: Option<String>, title: String, sender: String, extension: String, allow_duplicate: bool,
+    window: WebviewWindow, url: String, root: Option<String>, title: String, sender: String, extension: String,
 ) -> Result<RoomDownload, String> {
     if window.label() != "main" { return Err("Скачивание доступно из главного окна.".into()); }
     crate::room_files::validate_room_media_url(&url)?;
     let (folder, title, extension) = room_download_destination(&window, root, &title, &sender, &extension)?;
     tauri::async_runtime::spawn_blocking(move || {
-        fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-        let mut destination = None;
-        for n in 0..1000 {
-            let name = if n == 0 { title.clone() } else { format!("{title} ({n})") };
-            let path = folder.join(name + &extension);
-            match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(file) => { destination = Some((path, file)); break; }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if !allow_duplicate {
-                        return Ok(RoomDownload { path: path.to_string_lossy().into_owned(), existing: true });
-                    }
-                }
-                Err(error) => return Err(error.to_string()),
+        save_room_download(&folder, &title, &extension, |file| {
+            let status = crate::room_files::curl().args(["--url", &url])
+                .stdout(std::process::Stdio::from(file)).status();
+            if !status.is_ok_and(|status| status.success()) {
+                return Err("Не удалось скачать файл из комнаты.".into());
             }
-        }
-        let (output, file) = destination.ok_or("Не удалось создать файл загрузки.")?;
-        let status = crate::room_files::curl().args(["--url", &url])
-            .stdout(std::process::Stdio::from(file)).status();
-        if !status.is_ok_and(|status| status.success()) {
-            let _ = fs::remove_file(&output);
-            return Err("Не удалось скачать файл из комнаты.".into());
-        }
-        Ok(RoomDownload { path: output.to_string_lossy().into_owned(), existing: false })
+            Ok(())
+        })
     }).await.map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod room_download_tests {
+    use super::*;
+    use std::{io::Write, sync::mpsc, time::Duration};
+
+    #[test]
+    fn parallel_downloads_publish_once() {
+        let root = crate::room_files::temporary_directory("parallel-download-test").unwrap();
+        let a = root.join("Friend A");
+        let b = root.join("Friend B");
+        let (started_tx, started_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let a = &a;
+            let first = scope.spawn(move || save_room_download(a, "Track", ".mp3", |mut file| {
+                file.write_all(b"first").unwrap();
+                started_tx.send(()).unwrap();
+                resume_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok(())
+            }).unwrap());
+            started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(find_saved(&b, "Track", ".mp3").is_none());
+            let second = scope.spawn(|| save_room_download(&b, "Track", ".mp3", |_| {
+                panic!("Duplicate transfer");
+            }).unwrap());
+            resume_tx.send(()).unwrap();
+            let first = first.join().unwrap();
+            let second = second.join().unwrap();
+            assert!(!first.existing);
+            assert!(second.existing);
+            assert_eq!(first.path, second.path);
+            assert_eq!(fs::read(first.path).unwrap(), b"first");
+        });
+        assert!(save_room_download(&a, "Failed", ".mp3", |mut file| {
+            file.write_all(b"truncated").unwrap();
+            Err("Interrupted".into())
+        }).is_err());
+        assert!(find_saved(&b, "Failed", ".mp3").is_none());
+        assert!(fs::read_dir(&a).unwrap().all(|entry| !entry.unwrap().path().extension().is_some_and(|ext| ext == "part")));
+        assert!(find_saved(&b, "Track", ".flac").is_none());
+    }
 }
