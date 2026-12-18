@@ -1,5 +1,4 @@
 import { activityLabels, journalClock, journalDay, summarizeListening } from './listening-journal.js';
-import { hasStyle, styleOptions, unclassifiedStyle } from './music-style.js';
 
 const weekDays = ['Воскресенье', 'Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота'];
 const count = new Intl.NumberFormat('ru-RU');
@@ -44,7 +43,7 @@ function selectOptions(element, options, value = element.value) {
 export function setupJournalStats(root, { journal, describe, openEntry, report }) {
   const find = id => root.querySelector('#journal-' + id);
   const period = find('period'), day = find('day'), weekday = find('weekday');
-  const genre = find('genre'), mood = find('mood'), activity = find('activity'), mark = find('mark');
+  const activity = find('activity'), mark = find('mark');
   const chart = find('hours'), note = find('note'), results = find('results'), more = find('more');
   const modes = [...find('views').children];
   const openSessions = new Set();
@@ -125,8 +124,7 @@ export function setupJournalStats(root, { journal, describe, openEntry, report }
       for (const row of rows.slice(rendered, rendered + pageSize)) {
         const item = node('li');
         const meta = [row.artist, row.album?.title, row.playlist,
-          row.activity && activityLabels.get(row.activity), row.source === 'room' && 'Комната', row.source === 'discord' && 'Discord',
-          ...row.styles.moods.map(tag => tag.label + (tag.estimated ? ' · по звуку' : ''))].filter(Boolean).join(' · ');
+          row.activity && activityLabels.get(row.activity), row.source === 'room' && 'Комната', row.source === 'discord' && 'Discord'].filter(Boolean).join(' · ');
         const info = node('span', 'journal-entry');
         info.append(entryTitle(row, 'tracks'), node('small', '', meta));
         item.append(node('time', '', journalClock(row.startAt, row.offset)), info, node('span', 'journal-duration', timeSpent(row.millis)));
@@ -157,19 +155,13 @@ export function setupJournalStats(root, { journal, describe, openEntry, report }
   function draw() {
     if (!loaded || root.hidden) return;
     const filtered = browsedRows.filter(row => (!weekday.value || period.value === 'date' || Number(weekday.value) === row.weekday)
-      && (!activity.value || (row.activity || 'unmarked') === activity.value)
-      && hasStyle(row.styles.genres, genre.value) && hasStyle(row.styles.moods, mood.value));
+      && (!activity.value || (row.activity || 'unmarked') === activity.value));
     const acrossHours = summarizeListening(filtered);
     drawHours(acrossHours.hours);
     const visible = selectedHour == null ? acrossHours : summarizeListening(filtered.filter(row => row.hour === selectedHour));
     lastSummary = visible;
     find('time').textContent = timeSpent(visible.millis);
     for (const kind of ['tracks', 'albums', 'sessions']) find('total-' + kind).textContent = count.format(visible[kind].length);
-    const topGenre = visible.genres[0], topMood = visible.moods[0];
-    const insights = [topGenre && 'Чаще по жанру · ' + topGenre.label, topMood && 'По настроению · ' + topMood.label
-      + (topMood.estimated ? ' (по звуку)' : '')].filter(Boolean);
-    find('insight').textContent = insights.join('  /  ');
-    find('insight').hidden = !insights.length;
     note.textContent = !journal.persistent ? 'Журнал пока не удалось сохранить.'
       : !browsedRows.length ? 'За этот период записей пока нет.'
       : !visible.millis ? 'Здесь нет прослушиваний с такими фильтрами.' : '';
@@ -180,18 +172,6 @@ export function setupJournalStats(root, { journal, describe, openEntry, report }
   function resetResults() {
     limit = pageSize;
     draw();
-  }
-
-  function syncOptions() {
-    for (const [control, property, placeholder, missing] of [
-      [genre, 'genres', 'Все жанры', 'Без жанра'], [mood, 'moods', 'Все настроения', 'Без настроения'],
-    ]) {
-      const { options, hasEmpty } = styleOptions(browsedRows, property, row => row.styles);
-      if (hasEmpty) options.push([unclassifiedStyle, missing]);
-      const previous = control.selectedOptions[0];
-      if (previous?.value && !options.some(([id]) => id === previous.value)) options.push([previous.value, previous.textContent]);
-      selectOptions(control, [['', placeholder], ...options]);
-    }
   }
 
   async function refresh(force = false) {
@@ -216,7 +196,6 @@ export function setupJournalStats(root, { journal, describe, openEntry, report }
       lastRevision = revision;
       loaded = true;
       if (document.activeElement !== mark) mark.value = journal.activity;
-      syncOptions();
       draw();
     } catch (error) {
       if (id !== requestId) return;
@@ -236,7 +215,7 @@ export function setupJournalStats(root, { journal, describe, openEntry, report }
     void refresh(true);
   }
   period.onchange = day.onchange = changePeriod;
-  genre.onchange = mood.onchange = weekday.onchange = activity.onchange = resetResults;
+  weekday.onchange = activity.onchange = resetResults;
   for (const control of modes) control.onclick = () => {
     mode = control.dataset.journalView;
     for (const other of modes) other.setAttribute('aria-pressed', String(other === control));

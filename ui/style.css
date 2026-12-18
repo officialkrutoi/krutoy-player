@@ -813,7 +813,7 @@ input, textarea, [contenteditable=true], .copy-name,
 .room-queue-row .list-text > :is(strong, small),
 .room-proposal > span, #stats-dialog td:first-child, #stats-dialog td.stats-artist-cell,
 #track-title, #open-current-track:not(:disabled) #mini-title,
-:is(#mini-artist, #now-artist, #now-album, #track-artist):not(:disabled),
+:is(#mini-artist, #now-artist, #track-artist):not(:disabled),
 #room-mini-title, #room-mini-artist, #room-preview-title, #room-invite {
   user-select: text;
 }
@@ -964,12 +964,11 @@ input, textarea, [contenteditable=true], .copy-name,
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
   [data-motion=on] .album-hero > .art { transition: scale 150ms ease-out; }
   [data-motion=on] .album-hero > .art:hover { scale: 1.035; }
-  [data-motion=on] .library-list > [data-album] > .art { transition: scale 150ms ease-out; }
-  [data-motion=on] .library-list > [data-cover-neighbor] > .art {
-    transform-origin: var(--cover-hover-origin);
-    scale: .945;
+  [data-motion=on] .library-list > [data-album] > .art {
+    pointer-events: none;
+    transform: var(--cover-motion, none);
+    transition: transform 230ms cubic-bezier(.2, .75, .22, 1);
   }
-  [data-motion=on] .library-list > [data-cover-hover] > .art { scale: 1.035; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -1033,7 +1032,35 @@ input, textarea, [contenteditable=true], .copy-name,
 .file-dialog pre { white-space: pre-wrap; max-height: 32vh; overflow: auto; margin: 0; font: inherit; font-size: 13px; line-height: 1.65; }
 .file-dialog .file-fields { display: grid; gap: 12px; min-width: 0; }
 .file-dialog :is(label, input, form) { min-width: 0; }
-.file-dialog input::file-selector-button { background: var(--selection); border: none; border-radius: 5px; padding: 6px 10px; color: inherit; cursor: pointer; }
 .file-dialog .file-error { color: #ef7474; }
 .file-dialog :empty:is(.file-error, .file-fields) { display: none; }
+.metadata-dialog {
+  width: min(590px, 94vw);
+  padding: 26px;
+  border-radius: 20px;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 8%, var(--panel)), var(--panel) 55%);
+  box-shadow: 0 24px 80px #0006;
+}
+.metadata-dialog::backdrop { background: #0009; backdrop-filter: blur(7px); }
+.metadata-dialog form { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.metadata-dialog h2 { font-size: 23px; letter-spacing: -.6px; }
+.metadata-dialog h2 + p { margin-top: -11px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; }
+.metadata-dialog .file-fields { grid-template-columns: 196px minmax(0, 1fr); gap: 24px; margin-block: 4px; }
+.metadata-side, .metadata-inputs { display: grid; align-content: start; gap: 12px; min-width: 0; }
+.metadata-side { text-align: center; color: var(--muted); font-size: 14px; }
+.metadata-cover { position: relative; width: 100%; aspect-ratio: 1; padding: 0; border-radius: 14px; overflow: hidden; box-shadow: 0 6px 20px #0003; }
+.metadata-cover .art { width: 100%; height: 100%; border-radius: inherit; }
+.metadata-cover img { width: 100%; height: 100%; object-fit: cover; }
+.metadata-caption { position: absolute; inset: auto 0 0; padding: 36px 6px 13px; font-size: 13px; font-weight: 650; color: white; background: linear-gradient(transparent, #000d); }
+.metadata-cover:hover .metadata-caption { text-decoration: underline; text-underline-offset: 3px; }
+.metadata-side .shortcut-key { padding: 0; color: var(--accent); }
+.metadata-inputs label { color: var(--muted); font-weight: 600; font-size: 12px; gap: 6px; }
+.metadata-inputs input { width: 100%; background: var(--surface); color: var(--on-panel); padding: 10px 12px; border-radius: 9px; font-size: 15px; font-weight: 450; }
+.metadata-inputs input:focus { border-color: var(--accent); outline: 3px solid var(--selection); outline-offset: 0; }
+.metadata-dialog .dialog-actions { padding-top: 16px; border-top: 1px solid var(--line); }
+@media (max-width: 520px) {
+  .metadata-dialog { padding: 18px; }
+  .metadata-dialog .file-fields { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .metadata-side { width: 154px; justify-self: center; }
+}
 .album-context { max-height: calc(100vh - 8px); overflow-y: auto; }

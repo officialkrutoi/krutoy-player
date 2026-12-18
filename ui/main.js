@@ -1,6 +1,6 @@
 import { flushPreferences, preferences } from './profile-storage.js';
 import { albumDuplicateCandidates, markAlbumDuplicates, mergeReleases, normalizedAlbumTitle, planCoverAlbums, sameAudio } from './album-identity.js';
-import { artistKey, resolveArtistCredits, splitCredit, stripArtistAnnotations } from './artist-credits.js';
+import { artistKey, inferMissingArtists, resolveArtistCredits, splitCredit, stripArtistAnnotations } from './artist-credits.js';
 import { setTrackAccent } from './theme.js';
 import { discordTrackTitle, setupDiscordPresence } from './discord-presence.js';
 import { setupDiscordVoice } from './discord-voice.js';
@@ -14,7 +14,7 @@ import { PlaybackQueue } from './playback.js';
 import { createListeningSampler, mergePeerListening, setupListening, sumListeningStats } from './listening.js';
 import { createListeningJournal, summarizeListening } from './listening-journal.js';
 import { setupJournalStats } from './listening-journal-view.js';
-import { estimateTrackMood, genres, hasStyle, moods, styleOptions, trackStyles, unclassifiedStyle } from './music-style.js';
+import { estimateTrackMood, trackStyles } from './music-style.js';
 import { buildRecap, createRecapComparisons, createRecapJournal, firstRecapYear, recapTrackKey, selectPlaybackTracks } from './recap-data.js';
 import { playbackCover, recapPlaylistYear } from './recap-cover.js';
 import { setupYearlyRecap } from './recap.js';
@@ -110,10 +110,6 @@ const annotations = new Map(Object.entries(JSON.parse(preferences.getItem('track
 const listeningJournal = createListeningJournal();
 const moodEstimates = new Map();
 let styleCache = new WeakMap();
-const browseStyles = new Map();
-for (const [id, values] of [['known-track-genres', genres], ['known-track-moods', moods]]) {
-  byId(id).append(...values.map(({ label }) => node('option', '', label)));
-}
 const repeatModes = ['off', 'all', 'one'];
 const savedRepeat = preferences.getItem('repeat');
 const queue = new PlaybackQueue(preferences.getItem('shuffle') === 'true', repeatModes.includes(savedRepeat) ? savedRepeat : 'off');
@@ -186,7 +182,6 @@ let queueScrollTarget = null;
 const trackColumns = new WeakMap();
 let queueLimit = 100;
 let albumClick;
-let editingTrack;
 let notice;
 let revision = 0;
 let fullscreenPending = false;
@@ -1021,7 +1016,7 @@ function fileDialog(title, description, submitText, apply) {
 
 function editMetadata(track) {
   const changes = {};
-  const fields = fileDialog('Сведения о треке', track.path, 'Сохранить в файл', async () => {
+  const fields = fileDialog('Сведения о треке', track.path.split(/[\\/]/).at(-1), 'Сохранить в файл', async () => {
     const patch = {};
     for (const [key, input] of Object.entries(changes)) {
       if (input.value === input.defaultValue) continue;
@@ -1065,6 +1060,12 @@ function editMetadata(track) {
     renderQueue();
     notify('Изменения сохранены в файле');
   });
+  const dialog = fields.closest('dialog');
+  dialog.classList.add('metadata-dialog');
+  dialog.setAttribute('aria-label', 'Сведения о треке');
+  const filename = dialog.querySelector('form > p');
+  filename.title = track.path;
+  const inputs = node('div', 'metadata-inputs');
   for (const [key, name] of [['title','Название'], ['artist','Исполнитель'], ['album','Альбом']]) {
     const label = node('label', '', name);
     const input = node('input', '');
@@ -1072,14 +1073,43 @@ function editMetadata(track) {
     input.maxLength = 500;
     changes[key] = input;
     label.append(input);
-    fields.append(label);
+    inputs.append(label);
   }
   const cover = node('input', '');
   cover.type = 'file';
   cover.accept = 'image/jpeg,image/png';
-  const label = node('label', '', 'Новая обложка · JPG или PNG');
-  label.append(cover);
-  fields.append(label);
+  cover.hidden = true;
+  const picker = button('metadata-cover', '', () => cover.click());
+  const preview = artwork(track.cover, track.title);
+  const caption = node('span', 'metadata-caption', track.cover ? 'Сменить обложку' : 'Выбрать обложку');
+  picker.append(preview, caption);
+  const hint = node('small', '', 'JPG или PNG до 12 МБ');
+  const reset = button('shortcut-key', 'Вернуть исходную', () => {
+    cover.value = '';
+    cover.dispatchEvent(new Event('change'));
+  });
+  reset.hidden = true;
+  const side = node('div', 'metadata-side');
+  side.append(picker, hint, reset);
+  fields.append(side, inputs, cover);
+  let previewUrl;
+  dialog.addEventListener('close', () => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+  }, { once: true });
+  cover.onchange = () => {
+    const image = cover.files[0];
+    const error = dialog.querySelector('.file-error');
+    error.textContent = '';
+    if (image && (!['image/jpeg', 'image/png'].includes(image.type) || image.size > 12 * 1024 * 1024)) {
+      error.textContent = 'Выбери JPG или PNG до 12 МБ';
+      cover.value = '';
+    }
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = cover.files.length ? URL.createObjectURL(image) : null;
+    picker.firstElementChild.replaceWith(artwork(track.cover, track.title, '', 'div', false, previewUrl));
+    reset.hidden = !previewUrl;
+    hint.hidden = Boolean(previewUrl);
+  };
   changes.title.focus();
 }
 
@@ -1088,9 +1118,9 @@ function fileActions(items) {
   if (!native || !tracks.length || tracks.some(t => t.roomUrl || !libraryTrackIndex.has(t.path))) return [];
   const actions = [];
   if (tracks.length === 1) actions.push(['Изменить сведения', () => editMetadata(tracks[0])]);
-  actions.push(['Удалить с диска…', () => {
+  actions.push(['Переместить в корзину…', () => {
     const paths = tracks.map(t => t.path);
-    const fields = fileDialog('Переместить в корзину?', 'Файлов на диске — ' + paths.length + '. Они также исчезнут из медиатеки и плейлистов.', 'В корзину', async () => {
+    const fields = fileDialog('Переместить в корзину?', 'Файлов в корзину Windows — ' + paths.length + '. Треки исчезнут из медиатеки и плейлистов.', 'В корзину', async () => {
       const removed = new Set(await native.core.invoke('recycle_tracks', { paths }));
       if (!removed.size) throw Error('Файлы остались на диске');
       for (const playlist of playlists) playlist.paths = playlist.paths.filter(path => !removed.has(path));
@@ -1105,7 +1135,7 @@ function fileActions(items) {
       saveQueueState();
       await scan();
       renderQueue();
-      notify('Удалено файлов ' + removed.size + ' из ' + paths.length);
+      notify('В корзину перемещено файлов — ' + removed.size + ' из ' + paths.length);
     });
     fields.append(node('pre', '', paths.join('\n')));
   }]);
@@ -1238,44 +1268,61 @@ byId('library-playlists').addEventListener('click', () => {
   if (changed) animateScale(byId('library-list'));
 });
 function setupLibraryCoverHover(list) {
-  let focused;
-  const decorated = [];
+  let frame;
+  let previous = new Set();
   function clear() {
-    if (focused) delete focused.dataset.coverHover;
-    focused = null;
-    for (const item of decorated.splice(0)) {
-      delete item.dataset.coverNeighbor;
-      item.style.removeProperty('--cover-hover-origin');
-    }
+    cancelAnimationFrame(frame);
+    frame = null;
+    for (const card of previous) card.style.removeProperty('--cover-motion');
+    previous.clear();
   }
+
+  function update(x, y) {
+    frame = null;
+    const doc = list.ownerDocument;
+    const win = doc.defaultView;
+    const grid = win.getComputedStyle(list);
+    const gapX = parseFloat(grid.columnGap) || 0;
+    const gapY = parseFloat(grid.rowGap) || 0;
+    const cardAt = (px, py) => doc.elementFromPoint(px, py)?.closest('[data-album]');
+    const sample = cardAt(x, y) || cardAt(x - gapX - 1, y - gapY - 1)
+      || cardAt(x + gapX + 1, y + gapY + 1);
+    if (!sample || sample.parentElement !== list) return clear();
+    const bounds = sample.getBoundingClientRect();
+    const stepX = bounds.width + gapX;
+    const stepY = bounds.height + gapY;
+    const area = list.getBoundingClientRect();
+    const next = new Map();
+    // Hit-test fixed buttons, including when the sidebar adds columns on hover.
+    for (let row = -2; row <= 2; row++) {
+      for (let col = -2; col <= 2; col++) {
+        const px = bounds.left + bounds.width / 2 + col * stepX;
+        const py = bounds.top + bounds.height / 2 + row * stepY;
+        if (px < area.left || px >= area.right || py < area.top || py >= area.bottom) continue;
+        const card = cardAt(px, py);
+        if (!card || card.parentElement !== list || next.has(card)) continue;
+        const rect = card.getBoundingClientRect();
+        const dx = (rect.left + rect.width / 2 - x) / stepX;
+        const dy = (rect.top + rect.height / 2 - y) / stepY;
+        const distance = Math.hypot(dx, dy);
+        if (distance >= 1.85) continue;
+        const focus = Math.exp(-3.6 * distance ** 2);
+        const ring = Math.sin(Math.PI * distance / 1.85) ** 2;
+        const scale = 1 + .095 * focus - .062 * ring;
+        const shift = 2.8 * ring;
+        next.set(card, 'translate(' + dx * shift + '%, ' + dy * shift + '%) scale(' + scale + ')');
+      }
+    }
+    for (const card of previous) if (!next.has(card)) card.style.removeProperty('--cover-motion');
+    for (const [card, transform] of next) card.style.setProperty('--cover-motion', transform);
+    previous = new Set(next.keys());
+  }
+
   list.addEventListener('pointermove', event => {
     if (event.buttons || event.pointerType !== 'mouse' || !motionEnabled()
-        || list.matches('.playlist-list, [data-view="compact"], [data-view="list"]')) {
-      clear();
-      return;
-    }
-    const card = event.target.closest('[data-album]');
-    if (card === focused && card?.parentElement === list) return;
-    clear();
-    if (!card || card.parentElement !== list) return;
-    const doc = list.ownerDocument;
-    const style = doc.defaultView.getComputedStyle(list);
-    const bounds = card.getBoundingClientRect();
-    const stepX = bounds.width + (parseFloat(style.columnGap) || 0);
-    const stepY = bounds.height + (parseFloat(style.rowGap) || 0);
-    const centerX = bounds.left + bounds.width / 2;
-    const centerY = bounds.top + bounds.height / 2;
-    focused = card;
-    card.dataset.coverHover = '';
-    for (const y of [-1, 0, 1]) for (const x of [-1, 0, 1]) {
-      if (!x && !y) continue;
-      const neighbor = doc.elementFromPoint(centerX + x * stepX, centerY + y * stepY)?.closest('[data-album]');
-      if (!neighbor || neighbor === card || neighbor.parentElement !== list || neighbor.hasAttribute('data-cover-neighbor')) continue;
-      neighbor.dataset.coverNeighbor = '';
-      neighbor.style.setProperty('--cover-hover-origin',
-        (x < 0 ? 'left' : x > 0 ? 'right' : 'center') + ' ' + (y < 0 ? 'top' : y > 0 ? 'bottom' : 'center'));
-      decorated.push(neighbor);
-    }
+        || list.matches('.playlist-list, [data-view="compact"], [data-view="list"]')) return clear();
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => update(event.clientX, event.clientY));
   });
   for (const event of ['pointerleave', 'pointerdown', 'scroll']) list.addEventListener(event, clear, { passive: true });
   window.addEventListener('player-motion-change', clear);
@@ -1741,7 +1788,6 @@ function trackList(tracks, { pageSize = 150, moreLabel = 'Показать ещ�
           renderLibrary();
           renderMain();
         })]);
-        if (paths.length === 1) actions.push(['Жанр и настроение', () => editTags(track)]);
       }
       openContext(event, item, actions);
     });
@@ -1805,12 +1851,9 @@ function trackList(tracks, { pageSize = 150, moreLabel = 'Показать ещ�
     row.append(clipArtwork(track, track.album || track.title, 'track-cover'));
     row.append(title, mark, node('span', 'length', track.duration ? clock(track.duration) : '—'));
     const actions = node('div', 'track-actions');
-    const tags = iconButton('tag', 'Теги и настроение: ' + track.title, () => editTags(track));
-    tags.hidden = true;
     actions.append(
       iconButton('playNext', 'Играть следующим: ' + track.title, () => enqueue(track, true)),
       iconButton('plus', 'Добавить в очередь: ' + track.title, () => enqueue(track)),
-      tags,
     );
     item.append(row, actions);
     queueDragSource(item, () => selection.has(item.dataset.selectionKey)
@@ -2172,32 +2215,11 @@ function stylesFor(track) {
   return styleCache.get(track);
 }
 
-function refreshBrowseStyleControls() {
-  const filters = byId('browse-content').querySelector('.browse-style-filters');
-  if (filters) updateBrowseStyleOptions(filters, filters.styleSource, browseStyleKey());
-}
-
 void listeningJournal.savedMoods.then(saved => {
   if (!saved.length) return;
   for (const entry of saved) if (!moodEstimates.has(entry.path)) moodEstimates.set(entry.path, entry);
   styleCache = new WeakMap();
-  if (Object.values(browseStyles.get(browseStyleKey()) || {}).some(Boolean)) renderMain();
-  else refreshBrowseStyleControls();
 });
-
-function editTags(track) {
-  editingTrack = track;
-  const saved = annotationsFor(track);
-  byId('tags-track').textContent = track.title + ' · ' + labelFor(track);
-  byId('track-tags').value = saved.tags.join(', ');
-  byId('track-genre').value = saved.genre || '';
-  byId('track-genre').placeholder = track.genre || 'Например, эмбиент';
-  byId('track-mood').value = saved.mood;
-  byId('track-mood').placeholder = track.mood || stylesFor(track).moods[0]?.label || 'Например, спокойное';
-  const dialog = byId('tags-dialog');
-  dialog.returnValue = '';
-  dialog.showModal();
-}
 
 function sortTracks(tracks, sort = trackOrder, pinsFirst = pinOrderEnabled(browsePinKey())) {
   const sorted = [...tracks];
@@ -2270,7 +2292,7 @@ function sortPicker(label, options, current, onChange) {
 let collectionControls = [];
 let collectionPlayState;
 function collectionPlaybackScope() {
-  return currentCollectionKey() || JSON.stringify([view, search.value.trim(), browseStyles.get(browseStyleKey())]);
+  return currentCollectionKey() || JSON.stringify([view, search.value.trim()]);
 }
 
 function currentCollectionTrack() {
@@ -2585,65 +2607,6 @@ function filterSectionTracks(tracks) {
   return tracks.filter(track => matches(track.title, ...artistSearchNames(track), track.album));
 }
 
-function browseStyleKey(category = view) {
-  return mergedVideoView(category) ? 'amv-edit' : category;
-}
-
-function filterBrowseStyles(tracks, category) {
-  const { genres: genre, moods: mood } = browseStyles.get(browseStyleKey(category)) || {};
-  if (!genre && !mood) return tracks;
-  return tracks.filter(track => {
-    const style = stylesFor(track);
-    return hasStyle(style.genres, genre) && hasStyle(style.moods, mood);
-  });
-}
-
-const browseStyleFields = [
-  ['genres', 'Жанр', 'Все жанры', 'Без жанра'], ['moods', 'Настроение', 'Все настроения', 'Без настроения'],
-];
-
-function updateBrowseStyleOptions(filters, source, key) {
-  for (const [field, , all, missing] of browseStyleFields) {
-    const control = filters.querySelector('[data-music-style="' + field + '"]');
-    const { options, hasEmpty } = styleOptions(source, field, stylesFor);
-    const saved = browseStyles.get(key)?.[field] || '';
-    if (hasEmpty || saved === unclassifiedStyle) options.push([unclassifiedStyle, missing]);
-    if (saved && !options.some(([value]) => value === saved)) {
-      const groups = field === 'genres' ? genres : moods;
-      options.push([saved, groups.find(group => group.id === saved)?.label || saved.replace(/^tag:/u, '')]);
-    }
-    options.unshift(['', all]);
-    if (control.options.length !== options.length || options.some(([value, name], index) =>
-      control.options[index]?.value !== value || control.options[index]?.textContent !== name)) {
-      control.replaceChildren(...options.map(([value, label]) => {
-        const option = node('option', '', label);
-        option.value = value;
-        return option;
-      }));
-    }
-    control.value = saved;
-  }
-}
-
-function buildBrowseStyleFilters(source) {
-  const controls = node('div', 'browse-style-filters');
-  controls.styleSource = source;
-  const key = browseStyleKey();
-  for (const [field, label] of browseStyleFields) {
-    const control = sortPicker(label, [], '', value => {
-      browseStyles.set(key, { ...browseStyles.get(key), [field]: value });
-      renderMain();
-      const rendered = byId('browse-content').querySelector('[data-music-style="' + field + '"]');
-      rendered?.focus({ preventScroll: true });
-      animatePage(byId('browse-content').querySelector('.track-list, .library-empty'));
-    });
-    control.dataset.musicStyle = field;
-    controls.append(control);
-  }
-  updateBrowseStyleOptions(controls, source, key);
-  return controls;
-}
-
 function renderBrowse(hero, content, heading) {
   const flat = view === 'tracks' || view === 'clips' || Object.hasOwn(videoCategories, view);
   const groups = flat ? [] : groupTracks();
@@ -2676,7 +2639,7 @@ function renderBrowse(hero, content, heading) {
     const source = visibleLibraryTracks(group?.tracks || browseVideos(view) || (view === 'clips' ? allTracks.filter(track => track.video || track.clip) : allTracks));
     if (artistPage) addBannerPlay(hero, source, 'Воспроизвести всё у исполнителя', browseTrackSortKey(), trackOrder);
     else if (!group) setCategoryBanner(hero, source);
-    const filtered = filterSectionTracks(artistPage ? source.filter(track => !track.video) : filterBrowseStyles(source, view));
+    const filtered = filterSectionTracks(artistPage ? source.filter(track => !track.video) : source);
     const countLabel = artistPage ? 'Треков' : mergedVideoView(view) ? 'Видео' : ({ tracks: 'Записей', clips: 'Клипов', amv: 'AMV', edit: 'Эдитов' })[view];
     heading.append(node('h2', '', countLabel + ': ' + filtered.length));
     buildSectionSearch(heading, group ? 'Поиск по трекам исполнителя' : mergedVideoView(view) ? 'Поиск по AMV и эдитам' : ({
@@ -2709,7 +2672,6 @@ function renderBrowse(hero, content, heading) {
       }
     }
     content.append(heading);
-    if (flat) content.append(buildBrowseStyleFilters(source));
     content.append(tracks.length ? trackList(tracks, artistPage ? { pageSize: 50, moreLabel: 'Ещё' } : { autoLoad: view === 'tracks' })
       : node('p', 'library-empty', 'Треки не найдены.'));
     if (artistPage) {
@@ -2736,7 +2698,7 @@ function renderBrowse(hero, content, heading) {
   }
 
   if (!groups.length) {
-    content.append(node('p', 'library-empty', 'Добавь тег или настроение кнопкой рядом с треком.'));
+    content.append(node('p', 'library-empty', 'Исполнители не найдены.'));
     return;
   }
   setCategoryBanner(hero, allTracks);
@@ -3423,10 +3385,7 @@ function updateNowLinks() {
   if (!active) return;
   byId('now-artist').textContent = labelFor(active);
   byId('now-artist').disabled = !artistsFor(active).length;
-  const album = currentAlbum();
-  byId('now-open-cover').hidden = !active.cover;
-  byId('now-album').textContent = album?.title || '';
-  byId('now-album').hidden = !album;
+
 }
 
 function updateTrackPage() {
@@ -3490,6 +3449,7 @@ async function scan(force = false) {
     });
     const result = await native.core.invoke('scan_library', { roots, force, request });
     if (request !== revision) return;
+    inferMissingArtists(result.tracks);
     const grouped = { music: [], amv: [], edit: [] };
     const prefixes = roots.map(folderKey).sort((a, b) => b.length - a.length);
     for (const track of result.tracks) {
@@ -3819,8 +3779,7 @@ function sectionTracks(category = view) {
   }
   const order = preferences.getItem(browseTrackSortKey(category)) || (category === 'tracks' ? 'number-asc' : trackOrder);
   const filter = tracks => {
-    const styled = filterBrowseStyles(tracks, category);
-    return category === view ? filterSectionTracks(styled) : styled;
+    return category === view ? filterSectionTracks(tracks) : tracks;
   };
   if (Object.hasOwn(videoCategories, category)) return sortTracks(filter(visibleLibraryTracks(browseVideos(category))), order, pinsFirst);
   if (category === 'tracks') return sortTracks(filter(visibleLibraryTracks(allTracks)), order, pinsFirst);
@@ -4374,16 +4333,10 @@ function rememberTrackMood(track, analysis) {
   if (saved && saved.fileDate === track.fileDate && saved.pcmHash === analysis.pcmHash) return;
   const mood = estimateTrackMood(analysis, (track.clip || track).duration || track.duration);
   if (!mood && !saved) return;
-  const previous = stylesFor(track);
   const estimate = { path: key, fileDate: track.fileDate, pcmHash: analysis.pcmHash, mood };
   moodEstimates.set(key, estimate);
   styleCache.delete(track);
   listeningJournal.setMood(estimate);
-  const moodFilter = browseStyles.get(browseStyleKey())?.moods;
-  const filters = byId('browse-content').querySelector('.browse-style-filters');
-  if (filters?.styleSource.includes(track)
-      && hasStyle(previous.moods, moodFilter) !== hasStyle(stylesFor(track).moods, moodFilter)) renderMain();
-  else refreshBrowseStyleControls();
   if (byId('stats-dialog').open) void journalStats.refresh(true);
 }
 
@@ -4580,7 +4533,6 @@ function applyPlayingRemoval(id) {
   byId('mini-artist').disabled = true;
   byId('now-artist').textContent = 'Выбери трек в медиатеке';
   byId('now-artist').disabled = true;
-  byId('now-open-cover').hidden = byId('now-album').hidden = true;
   byId('open-current-track').disabled = true;
   byId('playback-error').textContent = '';
   byId('room-local-sender').textContent = '';
@@ -5725,18 +5677,13 @@ byId('track-back').addEventListener('click', () => {
   } else recordPage();
 });
 byId('track-enqueue').addEventListener('click', () => { if (active) enqueue(active); });
-byId('track-edit-tags').addEventListener('click', () => { if (active) editTags(active); });
 function openCurrentAlbum() {
   const album = currentAlbum();
   if (album) openAlbum(album.id);
 }
 byId('track-album').addEventListener('click', openCurrentAlbum);
-byId('now-album').addEventListener('click', openCurrentAlbum);
 byId('track-artist').addEventListener('click', () => openArtist());
 byId('now-artist').addEventListener('click', () => openArtist());
-byId('now-open-cover').addEventListener('click', () => {
-  if (active?.cover) previewCover(active.cover, active.title);
-});
 byId('mini-artist').addEventListener('click', () => openArtist());
 byId('previous').addEventListener('click', previousTrack);
 byId('next').addEventListener('click', () => nextTrack(true));
@@ -6651,18 +6598,6 @@ for (const control of document.querySelectorAll('.browse-tabs > [data-view]')) {
     recordPage();
   });
 }
-byId('tags-dialog').addEventListener('close', event => {
-  if (event.target.returnValue !== 'save' || !editingTrack) return;
-  const key = normalize(editingTrack.path);
-  const tags = [...new Map(splitTags(byId('track-tags').value).map(tag => [normalize(tag), tag])).values()];
-  const genre = byId('track-genre').value.trim();
-  const mood = byId('track-mood').value.trim();
-  if (tags.length || genre || mood) annotations.set(key, { tags, genre, mood });
-  else annotations.delete(key);
-  preferences.setItem('trackAnnotations', JSON.stringify(Object.fromEntries(annotations)));
-  styleCache = new WeakMap();
-  renderMain();
-});
 const searchBox = search.closest('.search-box');
 const searchHistory = byId('search-history');
 const searchHistoryKey = 'recent-searches';

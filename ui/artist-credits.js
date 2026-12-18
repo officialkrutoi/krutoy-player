@@ -206,6 +206,81 @@ function segment(name, vocabulary) {
   return paths[0] || [name];
 }
 
+function usableArtist(track, value) {
+  const name = value?.trim();
+  return name && !/^(?:unknown(?: artist)?|неизвестный исполнитель|неизвестен|various artists|разные исполнители)$/iu.test(name)
+    && (!track.video || artistKey(name) !== artistKey(track.title || ''));
+}
+
+function parseCreditLine(value, known) {
+  const text = value.trim().replace(/^\d{1,4}(?:\s+[-–—]\s+|[.)]\s+)/u, '')
+    .replace(/\s*\[[\w-]{11}\]$/u, '').trim();
+  const quoted = /^(.{1,65}?)\s*[『「]([^』」]+)[』」]/u.exec(text);
+  if (quoted && !/\s[-–—]\s|[⧸／]/u.test(quoted[1])) return [quoted[1], quoted[2]];
+  const by = /^(.+?)\s+(?:covered\s+)?by\s+([^()[\]]+)$/iu.exec(text);
+  if (by) return [by[2], by[1]];
+  if (/\b(?:AMV|tourney edit|read desc|in desc)\b/iu.test(text)) return [];
+  const slash = text.split(/\s*[⧸／]\s*|\s+\/\s+/u);
+  if (slash.length > 2) return [];
+  const parts = slash.length === 2 ? slash : text.split(/\s+[-–—]\s+/u);
+  if (parts.length !== 2) return [];
+  const [left, right] = parts;
+  const leftKnown = known.has(artistKey(left));
+  const rightKnown = known.has(artistKey(right));
+  if (!leftKnown && (rightKnown || slash.length === 2)) {
+    if (/\b(?:demo ver|official music video|tour(nament|ney)|edit)\b/iu.test(right)) return [];
+    return [right.replace(/^covered by\s+|\s*【.*$|\s*-\s*band cover\s*-?$|\s*\]$/giu, ''), left];
+  }
+  if (/^(?:single|extended|original) mix$/iu.test(right)) return [];
+  if (!leftKnown && /\b(?:opening|ending|ost|soundtrack|sound files|compilation|moments|amv|edit)\b|[「『]/iu.test(text)) return [];
+  return [left, right];
+}
+
+// Work on the scan result only. The cached tags and the files stay independent of these guesses.
+export function inferMissingArtists(tracks) {
+  const known = new Set(knownNames.map(artistKey));
+  const recordings = new Map();
+  const missing = [];
+  for (const track of tracks) {
+    const credits = (track.artistCredits || []).filter(value => usableArtist(track, value));
+    const artist = [track.artist, ...credits, track.albumArtist].find(value => usableArtist(track, value));
+    if (!artist) {
+      missing.push(track);
+      continue;
+    }
+    if (!usableArtist(track, track.artist)) track.artist = artist;
+    track.artistCredits = credits;
+    known.add(artistKey(artist));
+    const key = artistKey(track.title || '');
+    if (!recordings.has(key)) recordings.set(key, []);
+    recordings.get(key).push(track);
+  }
+  for (const track of missing) {
+    const stem = track.path.split(/[\\/]/u).at(-1).replace(/\.[^.]+$/u, '');
+    const title = track.title?.trim() || stem;
+    const plain = title.replace(/^\d+\s+[-–—]\s+/u, '').replace(/\s*\[[\w-]{11}\]$/u, '').trim();
+    const matches = (recordings.get(artistKey(plain)) || []).filter(item =>
+      item.duration > 0 && track.duration > 0 && Math.abs(item.duration - track.duration) <= 2);
+    if (new Set(matches.map(item => artistKey(item.artist))).size === 1) {
+      track.artist = matches[0].artist;
+      track.artistCredits = matches[0].artistCredits;
+      track.title = matches[0].title;
+      continue;
+    }
+    for (const source of new Set([title, stem])) {
+      const [artist, song] = parseCreditLine(source, known);
+      if (!usableArtist(track, artist) || !song?.trim() || artist.length > 70) continue;
+      if (!known.has(artistKey(artist)) && (/\s[-–—]\s|[\[\]｜]/u.test(artist)
+          || /^\d{1,4}$/u.test(artist) && !source.includes('⧸'))) continue;
+      if (source !== title && artistKey(song) !== artistKey(title)) continue;
+      track.artist = artist.trim().replace(/^\(\d{4}\)\s+/u, '');
+      track.artistCredits = [track.artist];
+      track.title = song.trim();
+      break;
+    }
+  }
+}
+
 export function resolveArtistCredits(tracks) {
   const vocabulary = new Set([...knownNames, ...protectedNames].map(artistKey));
   const parsed = tracks.map(track => {

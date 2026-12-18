@@ -84,25 +84,3 @@ export function estimateTrackMood({ peaks, integratedLufs } = {}, duration) {
   if (integratedLufs >= -16 && jumps / pairs >= .15) return 'energetic';
   return '';
 }
-
-export const unclassifiedStyle = 'untagged';
-const collator = new Intl.Collator('ru', { sensitivity: 'base', numeric: true });
-
-export function styleOptions(tracks, property, classify) {
-  const options = new Map();
-  let hasEmpty = false;
-  for (const track of tracks) {
-    const tags = classify(track)[property];
-    if (!tags.length) hasEmpty = true;
-    for (const { id, label, estimated } of tags) {
-      const current = options.get(id);
-      if (!current || (current.estimated && !estimated)) options.set(id, { label, estimated });
-    }
-  }
-  return { options: [...options].sort((a, b) => collator.compare(a[1].label, b[1].label))
-    .map(([id, { label, estimated }]) => [id, label + (estimated ? ' · по звуку' : '')]), hasEmpty };
-}
-
-export function hasStyle(tags, key) {
-  return !key || (key === unclassifiedStyle ? !tags.length : tags.some(tag => tag.id === key));
-}

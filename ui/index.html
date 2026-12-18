@@ -109,7 +109,6 @@
                 <button id="track-album" type="button"></button>
                 <button id="track-enqueue" type="button"><span data-icon="plus"></span> В очередь</button>
                 <button id="track-queue" type="button" aria-pressed="false"><span data-icon="queue"></span> Очередь</button>
-                <button id="track-edit-tags" type="button" hidden><span data-icon="tag"></span> Теги</button>
               </div>
             </div>
             <div class="track-feature-art" id="track-feature-art"></div>
@@ -149,9 +148,7 @@
         </div>
         <div class="now-info">
           <h3 id="now-title">Ничего не играет</h3>
-          <button class="text-link" id="now-open-cover" type="button" hidden>Открыть обложку</button>
           <button class="text-link" id="now-artist" type="button" disabled>Выбери трек в медиатеке</button>
-          <button class="text-link" id="now-album" type="button" hidden></button>
         </div>
         <div class="playback-error" id="playback-error" role="status"></div>
       </div>
@@ -413,8 +410,6 @@
           <label class="journal-current-activity">Занятие сейчас<select id="journal-mark"></select></label>
         </div>
         <div class="journal-controls journal-filters">
-          <select id="journal-genre" aria-label="Жанр в журнале"><option value="">Все жанры</option></select>
-          <select id="journal-mood" aria-label="Настроение в журнале"><option value="">Все настроения</option></select>
           <select id="journal-activity" aria-label="Занятие в журнале"></select>
         </div>
         <section class="journal-clock" aria-labelledby="journal-clock-title">
@@ -431,7 +426,6 @@
           <div><dt>Разные треки</dt><dd id="journal-total-tracks">—</dd></div>
           <div><dt>Альбомы</dt><dd id="journal-total-albums">—</dd></div>
         </dl>
-        <p id="journal-insight" hidden></p>
         <p id="journal-note" role="status">Загружаю журнал…</p>
         <div id="journal-views" class="library-switch" role="group" aria-label="Отчёты журнала">
           <button type="button" data-journal-view="tracks" aria-pressed="true">Треки</button>
@@ -456,19 +450,6 @@
     </form>
   </dialog>
   <div id="drop-zone" class="drop-zone" popover="manual"><span data-icon="folder"></span><span id="drop-zone-label"></span></div>
-  <dialog id="tags-dialog" aria-labelledby="tags-title">
-    <form id="tags-form" method="dialog">
-      <h2 id="tags-title">Жанр и настроение</h2>
-      <p id="tags-track"></p>
-      <label>Жанр<input id="track-genre" list="known-track-genres" maxlength="120"><datalist id="known-track-genres"></datalist></label>
-      <label>Мои теги<input id="track-tags" maxlength="180" placeholder="Например: дорога, любимое"></label>
-      <label>Настроение<input id="track-mood" list="known-track-moods" maxlength="120"><datalist id="known-track-moods"></datalist></label>
-      <div class="dialog-actions">
-        <button type="submit" value="cancel">Отмена</button>
-        <button class="accent-button" type="submit" value="save">Сохранить</button>
-      </div>
-    </form>
-  </dialog>
   <dialog id="settings-dialog" aria-labelledby="settings-title">
     <form method="dialog">
       <div class="settings-head">

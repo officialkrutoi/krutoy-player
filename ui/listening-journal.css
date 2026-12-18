@@ -1,12 +1,3 @@
-.browse-style-filters {
-  display: flex;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: -5px 0 12px;
-}
-.browse-style-filters select { inline-size: min(158px, 100%); text-overflow: ellipsis; }
-
 .stats-pages { flex-wrap: wrap; column-gap: 16px; row-gap: 0; }
 .journal-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin-bottom: 10px; }
 .journal-controls > label { display: grid; gap: 4px; min-width: 0; color: var(--muted); font-size: 12px; }
@@ -51,7 +42,7 @@
 #journal-hours button[aria-pressed=true]::before { background: var(--accent); }
 .journal-axis { display: flex; justify-content: space-between; margin: 4px 0 0; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
 .journal-summary > div { flex-basis: 95px; }
-#journal-insight, #journal-note, .journal-footnote { color: var(--muted); font-size: 12px; }
+#journal-note, .journal-footnote { color: var(--muted); font-size: 12px; }
 #journal-results { display: grid; gap: 5px; margin-top: 6px; }
 #stats-dialog .journal-table { margin-top: 0; }
 #stats-dialog .journal-table .journal-last { width: 116px; color: var(--muted); font-variant-numeric: tabular-nums; }
