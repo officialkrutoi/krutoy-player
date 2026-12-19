@@ -1,6 +1,6 @@
 [package]
 name = "local-player"
-version = "0.10.9-dev.18"
+version = "0.10.9-dev.19"
 edition = "2021"
 
 [features]

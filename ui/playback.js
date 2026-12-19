@@ -97,6 +97,10 @@ export class PlaybackQueue {
     this.insert([track], position);
   }
 
+  prependUpcoming(tracks) {
+    this.insert(tracks, this.position + 1);
+  }
+
   prependHistory(tracks) {
     if (!this.current || !tracks.length) return;
     const entries = tracks.map(track => this.#entry(track, false));

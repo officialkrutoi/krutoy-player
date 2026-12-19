@@ -187,3 +187,34 @@ test('deleting files removes past and future occurrences while preserving curren
   assert.equal(q.select(next.id), next);
   assert.equal(q.target(1), current);
 });
+
+test('prepend full collections without replacing playback, history or pending entries', () => {
+  for (const repeat of ['off', 'one', 'all']) {
+    const queue = new PlaybackQueue(false, repeat);
+    const current = queue.start(tracks.slice(0, 3), tracks[1]);
+    const history = queue.entries.slice(0, queue.position);
+    queue.insert(Array.from({ length: 30 }, () => tracks[4]));
+    const tail = queue.upcoming;
+    const album = tracks.slice(0, 3);
+    const playlist = [tracks[4], tracks[3]];
+    queue.prependUpcoming(album);
+    queue.prependUpcoming(playlist);
+    assert.equal(queue.current, current);
+    assert.equal(queue.repeat, repeat);
+    assert.deepEqual(queue.entries.slice(0, queue.position), history);
+    assert.deepEqual(queue.upcoming.slice(0, 5).map(e => e.track), [...playlist, ...album]);
+    assert.deepEqual(queue.upcoming.slice(5), tail);
+    assert.equal(queue.next().track, playlist[0]);
+    assert.equal(new Set(queue.entries.map(e => e.id)).size, queue.entries.length);
+  }
+});
+
+test('prepend works before playback and preserves order with shuffle enabled', () => {
+  const queue = new PlaybackQueue(true, 'off');
+  queue.prependUpcoming(tracks);
+  assert.equal(queue.current, undefined);
+  assert.deepEqual(queue.upcoming.map(e => e.track), tracks);
+  queue.select(queue.next().id);
+  queue.prependUpcoming(tracks);
+  assert.deepEqual(queue.upcoming.slice(0, tracks.length).map(e => e.track), tracks);
+});
