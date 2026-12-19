@@ -38,7 +38,7 @@ export function setupYearlyRecap({ developer, getReport, savePlaylist, openPlayl
     const year = preview || publicYear;
     launch.hidden = !year;
     if (year) {
-      launch.textContent = preview && preview !== publicYear ? 'Предпросмотр рекапа' : 'Рекап ' + year;
+      launch.textContent = 'Просмотр рекапа';
       launch.title = 'Годовой рекап ' + year;
     }
     clearTimeout(clock);
@@ -348,6 +348,8 @@ export function setupYearlyRecap({ developer, getReport, savePlaylist, openPlayl
     const year = previewYear() || publicYear;
     const preview = year !== publicYear;
     if (!year || dialog.open) return;
+    byId('stats-dialog').close();
+    byId('settings-dialog').close();
     const token = ++request;
     index = 0;
     story = scene = renderedPlaylist = undefined;

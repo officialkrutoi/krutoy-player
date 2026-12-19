@@ -1,3 +1,4 @@
+import { setupSettings } from './settings.js';
 import { EditHistory } from './edit-history.js';
 import { flushPreferences, preferences } from './profile-storage.js';
 import { albumDuplicateCandidates, markAlbumDuplicates, mergeReleases, normalizedAlbumTitle, planCoverAlbums, sameAudio } from './album-identity.js';
@@ -33,6 +34,30 @@ const paths = {
   coverGrid: '<path d="M4 4h6v6H4zm10 0h6v6h-6zM4 14h6v6H4zm10 0h6v6h-6z"/>',
   mosaic: '<path d="M4 4h16v16H4zM12 4v16M4 12h16"/>',
   check: '<path d="m4 12 5 5L20 6"/>',
+  undo: '<path d="M9 5 3 11l6 6M3 11h11a6 6 0 0 1 6 6v2"/>',
+  redo: '<path d="m15 5 6 6-6 6m6-6H10a6 6 0 0 0-6 6v2"/>',
+  rewind: '<path d="m12 6-9 6 9 6zm9 0-9 6 9 6Z"/>',
+  fast: '<path d="m12 6 9 6-9 6zM3 6l9 6-9 6Z"/>',
+  unpin: '<path d="M3 3l18 18M12 21v-6m-5 0v-2l2-2V9m0 6h6M9 3h7v2l-1 1v5l2 2"/>',
+  person: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 7 0 0 1 16 0"/>',
+  palette: '<path d="M12 3a9 9 0 0 0 0 18c4 0 0-5 4-5h1a5 5 0 0 0 4-5c0-5-4-8-9-8Z"/><path stroke-width="2.8" d="M7 12h.01M10 8h.01M15 8h.01M17 12h.01"/>',
+  keyboard: '<rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M6 12h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M9 15h6"/>',
+  integrations: '<path d="m9 15 6-6m-5-2 2-2a5 5 0 1 1 7 7l-2 2m-3 3-2 2a5 5 0 1 1-7-7l2-2"/>',
+  send: '<path d="m3 11 18-8-4 18-6-5-3 2v-5l9-7-7 8Z"/>',
+  robot: '<rect x="3" y="7" width="18" height="13" rx="4"/><path d="M12 7V3H9m-1 9v2m8-2v2m-6 3h4"/>',
+  journal: '<rect x="5" y="3" width="15" height="18" rx="2"/><path d="M3 8h4m-4 4h4m-4 4h4m4-8h5m-5 4h5"/>',
+  library: '<path d="M4 4v16M9 4v16m5-15 4-1 3 15-4 1Z"/>',
+  motion: '<path d="M3 8h5m-6 4h7m-6 4h4"/><circle cx="15" cy="12" r="6"/>',
+  panels: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m6-16v16"/>',
+  popup: '<rect x="3" y="4" width="18" height="16" rx="2"/><rect x="11" y="11" width="7" height="6" rx="1"/>',
+  tray: '<path d="M4 16v4h16v-4M12 3v12m-5-5 5 5 5-5"/>',
+  timer: '<circle cx="12" cy="13" r="8"/><path d="M10 2h4m-2 3V2m6 5 2-2m-8 8V9"/>',
+  key: '<circle cx="8" cy="9" r="5"/><path d="m12 13 8 8m-4-4 3-3m-1 5 3-3"/>',
+  image: '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8" cy="9" r="1.5"/><path d="m5 19 5-5 2 2 4-5 5 6"/>',
+  mic: '<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0m-7 7v3"/>',
+  text: '<path d="M4 7V4h16v3m-8-3v16m-4 0h8"/>',
+  sliders: '<path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/>',
+  idCard: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="11" r="2"/><path d="M6 16q3-4 6 0m2-6h4m-4 4h3"/>',
   pin: '<path d="M12 21v-6m-5 0v-2l2-2V6L8 5V3h8v2l-1 1v5l2 2v2z"/>',
   settings: '<path d="m10 3-.6 2.4-2 .9-2.2-.8-2 3.4 1.7 1.6v3l-1.7 1.6 2 3.4 2.2-.8 2 .9.6 2.4h4l.6-2.4 2-.9 2.2.8 2-3.4-1.7-1.6v-3l1.7-1.6-2-3.4-2.2.8-2-.9L14 3z"/><circle cx="12" cy="12" r="3"/>',
   audio: '<path d="M3 10v4m4-8v12m5-16v20m5-16v12m4-8v4"/>',
@@ -848,7 +873,7 @@ function closeAlbumContext(restoreFocus = false) {
 const contextIcons = new Map([
   ['Добавить в очередь', 'queue'], ['Добавить в цикл', 'repeat'],
   ['Создать плейлист', 'plus'], ['Добавить в плейлист', 'detailList'],
-  ['Закрепить', 'pin'], ['Открепить', 'pin'], ['Показать в проводнике', 'folder'],
+  ['Показать в проводнике', 'folder'],
   ['Изменить сведения', 'tag'], ['Переместить в корзину…', 'recycle'],
   ['Удалить из очереди', 'close'], ['Удалить из плейлиста', 'close'],
   ['Удалить плейлист', 'close'], ['Переименовать', 'tag'],
@@ -860,7 +885,7 @@ function openContext(event, control, actions) {
   pinTarget = control;
   const menu = byId('album-context');
   menu.replaceChildren(...actions.map(([label, action]) => {
-    const symbol = contextIcons.get(label);
+    const symbol = /^Открепить(?: |$)/u.test(label) ? 'unpin' : /^Закрепить(?: |$)/u.test(label) ? 'pin' : contextIcons.get(label);
     const item = button(symbol === 'recycle' ? 'recycle-action' : '', label, () => {
       closeAlbumContext();
       if (label === 'Удалить из очереди') {
@@ -3559,7 +3584,7 @@ function renderMain() {
     } else {
       const empty = node('div', 'empty-library');
       empty.append(node('p', '', scanning ? 'Сканирую папки…' : roots.length ? 'В подключённых папках пока нет поддерживаемых файлов.' : 'Подключи папку или перетащи её в окно.'));
-      if (!scanning) empty.append(button('accent-button', 'Настроить папки', () => byId('settings-dialog').showModal()));
+      if (!scanning) empty.append(button('accent-button', 'Настроить папки', () => openSettings('folder-settings')));
       content.append(empty);
     }
   }
@@ -4810,6 +4835,64 @@ function clearCurrentPlayback(next) {
   if (next) playEntry(next);
 }
 
+const expandOnHover = byId('queue-expand-hover');
+expandOnHover.checked = preferences.getItem('queue-expand-hover') === 'true';
+let largeCurrent = preferences.getItem('queue-large-current') === 'true';
+expandOnHover.addEventListener('change', () => {
+  preferences.setItem('queue-expand-hover', String(expandOnHover.checked));
+  renderQueue();
+});
+
+function setupCurrentCard(card) {
+  if (!card) return;
+  const art = card.querySelector('.art');
+  const label = card.querySelector('.list-text');
+  const toggle = iconButton('expand', 'Развернуть обложку', () => {
+    clearTimeout(timer);
+    largeCurrent = card.dataset.large !== 'true';
+    preferences.setItem('queue-large-current', String(largeCurrent));
+    resize(largeCurrent);
+  });
+  toggle.classList.add('current-size');
+  card.append(toggle);
+  let timer;
+  function resize(large, animate = true) {
+    if (!card.isConnected || card.dataset.large === String(large)) return;
+    const motion = animate && motionEnabled();
+    const before = motion && art.getBoundingClientRect();
+    const height = card.getBoundingClientRect().height;
+    for (const item of [card, art, label]) {
+      for (const effect of item.getAnimations()) if (effect.id === 'current-size') effect.cancel();
+    }
+    card.dataset.large = String(large);
+    toggle.innerHTML = icon(large ? 'collapse' : 'expand');
+    toggle.title = large ? 'Свернуть обложку' : 'Развернуть обложку';
+    toggle.setAttribute('aria-label', toggle.title);
+    toggle.setAttribute('aria-expanded', String(large));
+    if (!motion) return;
+    const timing = { id: 'current-size', duration: large ? 290 : 235, easing: settle };
+    const after = art.getBoundingClientRect();
+    if (!after.width || !before.width) return;
+    const delta = 'translate(' + (before.left - after.left) + 'px,' + (before.top - after.top) + 'px) scale(' + before.width / after.width + ')';
+    art.animate([{ transformOrigin: 'top left', transform: delta }, { transformOrigin: 'top left', transform: 'none' }], timing);
+    const end = card.getBoundingClientRect().height;
+    card.animate([{ height: height + 'px' }, { height: end + 'px' }], timing);
+    label.animate([{ opacity: .18, translate: '0 4px' }, { opacity: 1, translate: 'none' }], timing);
+  }
+  resize(largeCurrent, false);
+  card.addEventListener('pointerenter', event => {
+    clearTimeout(timer);
+    if (!expandOnHover.checked || largeCurrent || event.pointerType !== 'mouse' || event.buttons) return;
+    timer = setTimeout(() => {
+      if (card.matches(':hover') && !card.ownerDocument.body.hasAttribute('data-queue-reordering')) resize(true);
+    }, 140);
+  });
+  card.addEventListener('pointerleave', () => {
+    clearTimeout(timer);
+    if (!largeCurrent) timer = setTimeout(() => resize(false), 120);
+  });
+}
+
 function currentBroadcastCaption() {
   const sender = active?.sender || (roomListeningState?.host ? roomListeningState.hostName : '');
   if (!sender) return 'Сейчас играет';
@@ -4821,6 +4904,7 @@ function renderQueue() {
   const atHome = Math.abs(pane.scrollTop - queueHome) < 3;
   const update = () => {
     paintQueue(content);
+    if (queueOpen) setupCurrentCard(content.querySelector('.queue-current'));
     activeQueuePreview?.restore();
     if (queueOpen) positionQueue(atHome && !historyOpen && queueScrollTarget == null);
   };
@@ -4832,11 +4916,9 @@ function positionQueue(reset = false) {
   const content = byId('queue-content');
   const pane = content.closest('.now-panel');
   const header = pane.querySelector('.panel-head');
-  const rows = byId('track-history-items').children;
-  const anchor = rows[rows.length - 1];
-  let offset = 0;
-  for (let item = anchor; item && item !== pane && pane.contains(item); item = item.offsetParent) offset += item.offsetTop;
-  queueHome = anchor ? Math.max(0, offset - header.offsetHeight) : 0;
+  // The full history lives above the queue, including its last row and bottom gap.
+  const history = byId('track-history-content');
+  queueHome = history.hidden ? 0 : history.offsetTop + history.offsetHeight;
   content.style.minHeight = Math.max(0, pane.clientHeight - header.offsetHeight + queueHome) + 'px';
   if (reset) pane.scrollTop = queueHome;
 }
@@ -4921,7 +5003,15 @@ function paintQueue(content) {
     const entryId = queue.current?.id;
     current.dataset.queueCurrentEntry = String(entryId ?? '');
     description.append(node('small', 'queue-current-broadcast', currentBroadcastCaption()), ...queueTrackLinks(active, artist));
-    current.append(clipArtwork(active, active.album || active.title), description);
+    const art = playingArtwork
+      ? artwork(null, active.album || active.title, 'cover-zoom', 'button', false, playingArtwork)
+      : clipArtwork(active, active.album || active.title);
+    if (playingArtwork) {
+      art.type = 'button';
+      art.setAttribute('aria-label', 'Открыть обложку');
+      art.onclick = () => window.openPlayingCover();
+    }
+    current.append(art, description);
     const track = active;
     bindLoopGesture(current, () => () => loopTracks([], new Set([entryId])));
     const remove = () => removePlayingEntry(entryId);
@@ -5591,7 +5681,7 @@ function renderArtistStats() {
   rows.replaceChildren(...artists.slice(0, limit).map(({ group, seconds }) => {
     const name = node('td');
     name.append(button('text-link copy-name', group.title, () => {
-      byId('stats-dialog').close();
+      closeStatsView();
       openArtist(group.id);
     }));
     return statsRow(name, node('td', 'stats-time-cell', statsDuration(seconds)));
@@ -5620,7 +5710,7 @@ function renderCollectionStats(view) {
   byId('stats-collection-rows').replaceChildren(...rows.slice(0, limit).map(({ item, title, artist, plays, seconds }) => {
     const name = node('td');
     name.append(button('text-link copy-name', title, () => {
-      byId('stats-dialog').close();
+      closeStatsView();
       if (isPlaylist) openPlaylist(item.id);
       else openAlbum(item.id);
     }));
@@ -5688,7 +5778,7 @@ const journalStats = setupJournalStats(byId('stats-developer-page'), {
   describe: describeJournalRow,
   report,
   openEntry(entry, kind) {
-    byId('stats-dialog').close();
+    closeStatsView();
     if (kind === 'albums') openAlbum(entry.link);
     else openTrackLocation(libraryTrackIndex.get(entry.link));
   },
@@ -5827,11 +5917,18 @@ for (const control of statsPageButtons) {
     animatePage(byId('stats-' + statsPage + '-page'));
   };
 }
-byId('open-stats').addEventListener('click', () => {
+function closeStatsView() {
+  byId('stats-dialog').close();
+  byId('settings-dialog').close();
+}
+function prepareStats() {
   byId('stats-rare').open = byId('stats-unplayed').open = false;
   for (const id of statsTables) statsLimits[id] = statsPageSize();
   byId('stats-page-scroll').scrollTop = 0;
   renderStatsTable(true);
+}
+byId('open-stats').addEventListener('click', () => {
+  prepareStats();
   byId('stats-dialog').showModal();
 });
 
@@ -6647,7 +6744,7 @@ if (navigator.mediaSession) {
   }
 }
 byId('add').addEventListener('click', addFolders);
-byId('open-settings').addEventListener('click', () => byId('settings-dialog').showModal());
+const openSettings = setupSettings({ icon, refreshFolders: refreshFolderStorage, prepareStats });
 byId('refresh').addEventListener('click', event => scan(event.shiftKey));
 byId('home').addEventListener('click', () => openAlbum(null));
 function setupTabReorder(browseTabs, browseTabOrder, pinnedGrid = false) {
@@ -7018,7 +7115,7 @@ setupShortcuts([
   { id: 'settings', title: 'Настройки', selector: '#open-settings', run: clickControl('open-settings') },
   { id: 'albums', title: 'Медиатека · Альбомы', run: clickControl('library-albums') },
   { id: 'playlists', title: 'Медиатека · Плейлисты', run: clickControl('library-playlists') },
-], annualRecap.navigate);
+], annualRecap.navigate, icon);
 
 document.addEventListener('keydown', event => {
   if (event.defaultPrevented || document.querySelector('dialog[open]')) return;
@@ -7488,4 +7585,3 @@ async function handleExternalDrop({ payload }) {
   }
 }
 native?.event?.listen('library-external-drop', handleExternalDrop).catch(console.warn);
-byId('open-settings').addEventListener('click', () => void refreshFolderStorage());

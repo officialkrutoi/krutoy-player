@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="./style.css">
   <link rel="stylesheet" href="./recap.css">
   <link rel="stylesheet" href="./listening-journal.css">
+  <link rel="stylesheet" href="./settings.css">
   <script src="./disable-webview-menu.js" defer></script>
   <script type="module" src="./main.js"></script>
 </head>
@@ -15,7 +16,7 @@
     <div class="topbar-start">
       <button class="icon-button" id="history-back" type="button" title="Назад" aria-label="Назад" data-icon="back" disabled></button>
       <button class="icon-button" id="history-forward" type="button" title="Вперёд" aria-label="Вперёд" data-icon="forward" disabled></button>
-      <button class="wordmark" id="home" type="button" title="Мои альбомы"><span class="brand-icon" data-icon="audio"></span><span id="player-name">Крутой Player</span></button>
+      <button class="wordmark" id="home" type="button" title="Мои альбомы"><img class="brand-icon" src="./player.ico" alt=""><span id="player-name">Крутой Player</span></button>
       <button class="shortcut-key" id="check-updates" type="button" title="Проверить обновления"><span data-icon="refresh"></span><span class="update-button-label" aria-live="polite">Проверить обновления</span></button>
     </div>
     <div class="search-box">
@@ -31,7 +32,6 @@
         <span data-icon="broadcast"></span><span id="discord-voice-label">Транслировать в Discord</span>
       </button>
       <button id="room-open" class="shortcut-key" type="button">Слушать вместе</button>
-      <button id="open-recap" class="shortcut-key recap-launch" type="button" hidden>Рекап</button>
       <button class="icon-button" id="open-stats" type="button" title="Статистика" aria-label="Статистика" data-icon="stats"></button>
       <button class="icon-button" id="open-settings" type="button" title="Настройки" aria-label="Настройки" data-icon="settings"></button>
     </div>
@@ -263,6 +263,7 @@
       <button type="button" data-stats-page="online" aria-pressed="false" aria-controls="stats-online-page">Слушали вместе</button>
       <button type="button" data-stats-page="discord" aria-pressed="false" aria-controls="stats-discord-page">Discord-бот</button>
       <button type="button" data-stats-page="developer" aria-pressed="false" aria-controls="stats-developer-page">Для разработчика</button>
+      <button id="open-recap" type="button" hidden>Просмотр рекапа</button>
     </nav>
     <div id="stats-page-scroll">
       <div id="stats-local-page">
@@ -451,124 +452,165 @@
   </dialog>
   <div id="drop-zone" class="drop-zone" popover="manual"><span data-icon="folder"></span><span id="drop-zone-label"></span></div>
   <dialog id="settings-dialog" aria-labelledby="settings-title">
-    <form method="dialog">
-      <div class="settings-head">
-        <h2 id="settings-title">Настройки</h2>
-        <button class="icon-button" type="submit" aria-label="Закрыть настройки" data-icon="close"></button>
-      </div>
-      <div class="search settings-search">
+    <aside class="settings-sidebar">
+      <h2 id="settings-title"><img class="brand-icon" src="./player.ico" alt="">Настройки</h2>
+      <label class="search settings-search">
         <span data-icon="search"></span>
-        <input id="settings-search" type="search" aria-label="Поиск по настройкам" placeholder="Поиск по настройкам" autocomplete="off">
+        <input id="settings-search" type="search" aria-label="Поиск по настройкам" placeholder="Поиск настроек" autocomplete="off">
+      </label>
+      <nav id="settings-nav" aria-label="Разделы настроек"></nav>
+    </aside>
+    <div class="settings-main">
+      <header class="settings-head">
+        <h2 id="settings-heading"></h2>
+        <button id="settings-close" class="icon-button" type="button" aria-label="Закрыть настройки" data-icon="close"></button>
+      </header>
+      <div id="settings-scroll">
+        <p id="settings-no-results" hidden>Ничего не найдено. Попробуй другое название настройки.</p>
+        <section class="settings-section" id="profile-settings" data-page="general" data-symbol="person">
+          <h3>Профиль</h3>
+          <div class="settings-section-content">
+            <label>Ник в комнатах<input id="room-profile-name" maxlength="32" autocomplete="nickname"></label>
+            <button class="profile-folder" type="button" id="choose-room-download-directory" title="Выбрать папку для загрузок">
+              <span data-icon="folder"></span><span class="list-text"><strong>Загрузки из комнат</strong><small id="room-download-directory"></small></span>
+            </button>
+          </div>
+        </section>
+        <section class="settings-section" id="appearance-settings" data-page="general" data-symbol="palette">
+          <h3>Внешний вид</h3>
+          <div class="settings-section-content">
+            <label class="settings-toggle"><input id="interface-motion" type="checkbox" checked> Анимации</label>
+            <label class="settings-toggle"><input id="hover-panels" type="checkbox"> Расширять медиатеку при наведении</label>
+            <label class="settings-toggle"><input id="queue-expand-hover" type="checkbox"> Разворачивать «Сейчас играет» при наведении в очереди</label>
+            <label class="settings-toggle"><input id="floating-panels" type="checkbox"> Управление панелями</label>
+            <label class="settings-toggle" id="status-popup-setting" title="Правый клик — назначить бинд">
+              <input id="status-popup-enabled" type="checkbox" checked> Статус-бар при смене трека
+            </label>
+            <label class="settings-toggle">
+              <input id="close-to-tray" type="checkbox" checked> Сворачивать в трей
+            </label>
+            <label class="theme-mode">Тема
+              <select id="theme-mode">
+                <option value="player">Крутой Player</option>
+                <option value="player-light">Крутой Player — светлая</option>
+                <option value="dark">Тёмная</option>
+                <option value="light">Светлая</option>
+                <option value="custom">Кастомная</option>
+              </select>
+            </label>
+            <div id="theme-custom" class="theme-custom" hidden>
+              <label>Фон<input type="color" id="theme-background" value="#0a0b0b"></label>
+              <label>Панели<input type="color" id="theme-panel" value="#141615"></label>
+              <label>Акцент<input type="color" id="theme-accent" value="#c9f47b"></label>
+              <label>Сохранённые пресеты<select id="theme-presets" aria-label="Сохранённые пресеты"></select></label>
+              <label>Название пресета<input id="theme-preset-name" maxlength="48" autocomplete="off"></label>
+              <div class="settings-actions"><button class="shortcut-key" id="theme-save-preset" type="button">Сохранить пресет</button></div>
+            </div>
+          </div>
+        </section>
+        <section class="settings-section" id="playback-settings" data-search-label="Эффекты" data-page="general" data-symbol="play">
+          <h3>Воспроизведение</h3>
+          <div class="settings-section-content">
+            <label>Пресет звука
+              <select id="effects-preset">
+                <option value="off">Без компрессии</option>
+                <option value="sleep">Сон</option>
+                <option value="work">Работа</option>
+                <option value="tv">Телевизор</option>
+              </select>
+            </label>
+            <p id="effects-status" role="status" hidden></p>
+
+            <label class="settings-toggle"><input id="normalize-volume" type="checkbox"> Выравнивать громкость треков</label>
+            <p id="normalization-status">Тихие треки звучат громче, громкие — тише.</p>
+            <label class="settings-toggle"><input id="random-after-queue" type="checkbox"> Продолжать случайными треками</label>
+            <label>Таймер музыки, минут
+              <input id="sleep-timer-minutes" type="number" min="1" max="1440" step="1" value="60">
+            </label>
+            <div class="settings-actions">
+              <button id="sleep-timer-start" class="shortcut-key" type="button">Запустить таймер</button>
+              <button id="sleep-timer-cancel" class="shortcut-key" type="button" disabled>Отменить</button>
+            </div>
+            <p id="sleep-timer-status"></p>
+          </div>
+        </section>
+        <section class="settings-section" id="log-settings" data-page="general" data-symbol="journal">
+          <h3>Журнал</h3>
+          <div class="settings-section-content">
+            <div class="settings-actions">
+              <button id="settings-log-copy" class="shortcut-key" type="button">Копировать</button>
+              <button id="settings-log-clear" class="shortcut-key" type="button">Очистить</button>
+            </div>
+            <textarea id="settings-log" aria-label="Журнал приложения" readonly rows="9" spellcheck="false"></textarea>
+          </div>
+        </section>
+        <section class="settings-section" id="key-settings" data-search-label="Бинды сочетания" data-page="keys" data-symbol="keyboard">
+          <h3>Горячие клавиши</h3>
+          <div class="settings-section-content">
+            <label id="shortcut-filter" class="search"><span data-icon="search"></span><input id="shortcut-search" type="search" placeholder="Поиск по действию или сочетанию клавиш" aria-label="Поиск горячих клавиш" autocomplete="off"></label>
+            <p id="shortcut-empty" hidden>Сочетаний не найдено.</p>
+            <div id="shortcut-list"></div>
+          </div>
+        </section>
+        <section class="settings-section" id="telegram-settings" data-page="integrations" data-symbol="send">
+          <h3>Telegram-пульт</h3>
+          <div class="settings-section-content">
+            <label>Токен от BotFather<input id="telegram-token" type="password" autocomplete="off" spellcheck="false"></label>
+            <div class="settings-actions">
+              <button class="shortcut-key" id="telegram-connect" type="button">Подключить</button>
+              <button class="shortcut-key" id="telegram-disconnect" type="button">Отключить</button>
+            </div>
+            <p id="telegram-status" role="status"></p>
+          </div>
+        </section>
+        <section class="settings-section" id="presence-settings" data-page="integrations" data-symbol="broadcast">
+          <h3>Статус в Discord</h3>
+          <div class="settings-section-content">
+            <label class="settings-toggle"><input id="discord-presence-enabled" type="checkbox"> Показывать статус плеера</label>
+            <label>Текст статуса<select id="discord-status-text"><option value="player">Название плеера</option><option value="artist">Исполнитель</option></select></label>
+            <label>Application ID<input id="discord-application-id" inputmode="numeric" maxlength="20" autocomplete="off" spellcheck="false"></label>
+            <label class="settings-toggle"><input id="discord-share-artwork" type="checkbox" checked> Показывать обложку по временной ссылке Cloudflare</label>
+            <p>Видимость статуса настраивается в Discord в разделе «Трансляция активности».</p>
+            <p id="discord-presence-status" role="status"></p>
+          </div>
+        </section>
+        <section class="settings-section" id="discord-bot-settings" data-page="integrations" data-symbol="robot">
+          <h3>Discord-бот</h3>
+          <div class="settings-section-content">
+            <label>Канал трансляции
+              <select id="discord-voice-mode"><option value="auto">Мой текущий войс</option><option value="manual">Указать вручную</option></select>
+            </label>
+            <label id="discord-bot-channel-field" hidden>Голосовой канал или приглашение<input id="discord-bot-channel" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://discord.com/channels/…"></label>
+            <label>Токен бота<input id="discord-bot-token" type="password" autocomplete="off" spellcheck="false"></label>
+            <div class="settings-actions">
+              <button class="shortcut-key" id="discord-bot-save" type="button">Сохранить</button>
+              <button class="shortcut-key" id="discord-bot-invite" type="button">Скопировать ссылку добавления бота</button>
+              <button class="shortcut-key" id="discord-bot-icon" type="button">Загрузить значок плеера в Discord</button>
+              <button class="shortcut-key" id="discord-bot-forget" type="button">Удалить токен</button>
+            </div>
+            <p id="discord-bot-status" role="status"></p>
+          </div>
+        </section>
+        <section class="settings-section" id="folder-settings" data-page="library" data-symbol="folder">
+          <h3>Папки медиатеки</h3>
+          <div class="settings-section-content">
+            <div id="library-storage-summary" aria-live="polite"></div>
+            <div class="settings-actions"><button class="shortcut-key" id="import-folder-settings" type="button">Папка для импорта файлов</button></div>
+            <ul class="folder-list" id="folder-list" aria-label="Подключённые папки"></ul>
+            <div class="settings-actions">
+              <button class="accent-button" id="add" type="button"><span data-icon="plus"></span> Подключить папки</button>
+              <button class="icon-button" id="refresh" type="button" title="Обновить медиатеку. Shift + клик перечитает все файлы." aria-label="Обновить медиатеку" data-icon="refresh"></button>
+            </div>
+          </div>
+        </section>
+        <section class="settings-section" id="listening-settings" data-page="library" data-symbol="stats">
+          <h3>Статистика</h3>
+          <div class="settings-section-content">
+            <div id="settings-stats"></div>
+          </div>
+        </section>
       </div>
-      <p id="settings-no-results" hidden>Настройки не найдены.</p>
-      <details class="settings-section"><summary>Профиль</summary><div class="settings-section-content">
-        <label>Ник в комнатах<input id="room-profile-name" maxlength="32" autocomplete="nickname"></label>
-        <button class="profile-folder" type="button" id="choose-room-download-directory" title="Выбрать папку для загрузок">
-          <span data-icon="folder"></span><span class="list-text"><strong>Загрузки из комнат</strong><small id="room-download-directory"></small></span>
-        </button>
-      </div></details>
-      <details class="settings-section"><summary>Внешний вид</summary><div class="settings-section-content">
-        <label class="settings-toggle"><input id="interface-motion" type="checkbox" checked> Анимации</label>
-        <label class="settings-toggle"><input id="hover-panels" type="checkbox"> Расширять медиатеку при наведении</label>
-        <label class="settings-toggle"><input id="floating-panels" type="checkbox"> Управление панелями</label>
-        <label class="settings-toggle" id="status-popup-setting" title="Правый клик — назначить бинд">
-          <input id="status-popup-enabled" type="checkbox" checked> Статус-бар при смене трека
-        </label>
-        <label class="settings-toggle">
-          <input id="close-to-tray" type="checkbox" checked> Сворачивать в трей
-        </label>
-        <label class="theme-mode">Тема
-          <select id="theme-mode">
-            <option value="player">Крутой Player</option>
-            <option value="player-light">Крутой Player — светлая</option>
-            <option value="dark">Тёмная</option>
-            <option value="light">Светлая</option>
-            <option value="custom">Кастомная</option>
-          </select>
-        </label>
-        <div id="theme-custom" class="theme-custom" hidden>
-          <label>Фон<input type="color" id="theme-background" value="#0a0b0b"></label>
-          <label>Панели<input type="color" id="theme-panel" value="#141615"></label>
-          <label>Акцент<input type="color" id="theme-accent" value="#c9f47b"></label>
-          <label>Сохранённые пресеты<select id="theme-presets" aria-label="Сохранённые пресеты"></select></label>
-          <label>Название пресета<input id="theme-preset-name" maxlength="48" autocomplete="off"></label>
-          <div class="settings-actions"><button class="shortcut-key" id="theme-save-preset" type="button">Сохранить пресет</button></div>
-        </div>
-      </div></details>
-      <details class="settings-section"><summary>Воспроизведение</summary><div class="settings-section-content">
-        <label class="settings-toggle"><input id="normalize-volume" type="checkbox"> Выравнивать громкость треков</label>
-        <p id="normalization-status">Тихие треки звучат громче, громкие — тише.</p>
-        <label class="settings-toggle"><input id="random-after-queue" type="checkbox"> Продолжать случайными треками</label>
-        <label>Таймер музыки, минут
-          <input id="sleep-timer-minutes" type="number" min="1" max="1440" step="1" value="60">
-        </label>
-        <div class="settings-actions">
-          <button id="sleep-timer-start" class="shortcut-key" type="button">Запустить таймер</button>
-          <button id="sleep-timer-cancel" class="shortcut-key" type="button" disabled>Отменить</button>
-        </div>
-        <p id="sleep-timer-status"></p>
-      </div></details>
-      <div class="settings-section" data-search-label="Эффекты">
-        <label>Пресет звука
-          <select id="effects-preset">
-            <option value="off">Без компрессии</option>
-            <option value="sleep">Сон</option>
-            <option value="work">Работа</option>
-            <option value="tv">Телевизор</option>
-          </select>
-        </label>
-        <p id="effects-status" role="status" hidden></p>
-      </div>
-      <div class="settings-section" data-search-label="Горячие клавиши">
-        <button class="shortcut-key" id="open-shortcuts" type="button">Редактировать бинды</button>
-      </div>
-      <section class="settings-section"><h3>Telegram-пульт</h3><div class="settings-section-content">
-        <label>Токен от BotFather<input id="telegram-token" type="password" autocomplete="off" spellcheck="false"></label>
-        <div class="settings-actions">
-          <button class="shortcut-key" id="telegram-connect" type="button">Подключить</button>
-          <button class="shortcut-key" id="telegram-disconnect" type="button">Отключить</button>
-        </div>
-        <p id="telegram-status" role="status"></p>
-      </div></section>
-      <details class="settings-section"><summary>Статус в Discord</summary><div class="settings-section-content">
-        <label class="settings-toggle"><input id="discord-presence-enabled" type="checkbox"> Показывать статус плеера</label>
-        <label>Текст статуса<select id="discord-status-text"><option value="player">Название плеера</option><option value="artist">Исполнитель</option></select></label>
-        <label>Application ID<input id="discord-application-id" inputmode="numeric" maxlength="20" autocomplete="off" spellcheck="false"></label>
-        <label class="settings-toggle"><input id="discord-share-artwork" type="checkbox" checked> Показывать обложку по временной ссылке Cloudflare</label>
-        <p>Видимость статуса настраивается в Discord в разделе «Трансляция активности».</p>
-        <p id="discord-presence-status" role="status"></p>
-      </div></details>
-      <details class="settings-section" id="discord-bot-settings"><summary>Discord-бот</summary><div class="settings-section-content">
-        <label>Канал трансляции
-          <select id="discord-voice-mode"><option value="auto">Мой текущий войс</option><option value="manual">Указать вручную</option></select>
-        </label>
-        <label id="discord-bot-channel-field" hidden>Голосовой канал или приглашение<input id="discord-bot-channel" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://discord.com/channels/…"></label>
-        <label>Токен бота<input id="discord-bot-token" type="password" autocomplete="off" spellcheck="false"></label>
-        <div class="settings-actions">
-          <button class="shortcut-key" id="discord-bot-save" type="button">Сохранить</button>
-          <button class="shortcut-key" id="discord-bot-invite" type="button">Скопировать ссылку добавления бота</button>
-          <button class="shortcut-key" id="discord-bot-icon" type="button">Загрузить значок плеера в Discord</button>
-          <button class="shortcut-key" id="discord-bot-forget" type="button">Удалить токен</button>
-        </div>
-        <p id="discord-bot-status" role="status"></p>
-      </div></details>
-      <details class="settings-section" open data-open-by-default><summary>Папки медиатеки</summary><div class="settings-section-content">
-        <div id="library-storage-summary" aria-live="polite"></div>
-        <div class="settings-actions"><button class="shortcut-key" id="import-folder-settings" type="button">Папка для импорта файлов</button></div>
-        <ul class="folder-list" id="folder-list" aria-label="Подключённые папки"></ul>
-        <div class="settings-actions">
-          <button class="accent-button" id="add" type="button"><span data-icon="plus"></span> Подключить папки</button>
-          <button class="icon-button" id="refresh" type="button" title="Обновить медиатеку. Shift + клик перечитает все файлы." aria-label="Обновить медиатеку" data-icon="refresh"></button>
-        </div>
-      </div></details>
-      <details class="settings-section"><summary>Журнал</summary><div class="settings-section-content">
-        <div class="settings-actions">
-          <button id="settings-log-copy" class="shortcut-key" type="button">Копировать</button>
-          <button id="settings-log-clear" class="shortcut-key" type="button">Очистить</button>
-        </div>
-        <textarea id="settings-log" aria-label="Журнал приложения" readonly rows="9" spellcheck="false"></textarea>
-      </div></details>
-    </form>
+    </div>
   </dialog>
   <dialog id="discord-channel-dialog" aria-labelledby="discord-channel-title">
     <form method="dialog" id="discord-channel-form">
@@ -675,13 +717,6 @@
       </div>
       <div class="dialog-actions"><button value="cancel">Отмена</button><button value="save" id="import-submit" class="accent-button">Сохранить</button></div>
     </form>
-  </dialog>
-  <dialog id="shortcuts-dialog" aria-labelledby="shortcuts-title">
-    <form class="settings-head" method="dialog">
-      <h2 id="shortcuts-title">Горячие клавиши</h2>
-      <button class="icon-button" aria-label="Закрыть" data-icon="close"></button>
-    </form>
-    <div id="shortcut-list"></div>
   </dialog>
   <dialog id="shortcut-editor" aria-labelledby="shortcut-title">
     <form method="dialog">

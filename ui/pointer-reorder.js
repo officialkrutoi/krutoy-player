@@ -114,9 +114,11 @@ export function reorderQueueRow(row, content, { picked, drop, loadMore }) {
   row.setAttribute('data-queue-reorderable', '');
   row.addEventListener('pointerdown', event => {
     if (event.button !== 0 || !event.isPrimary || event.ctrlKey || event.shiftKey
-        || event.target.closest('.queue-row-actions, [data-queue-link]')) return;
+        || event.target.closest('.queue-row-actions')) return;
     const doc = row.ownerDocument;
-    const { pointerId, clientX, clientY } = event;
+    const { pointerId, clientY } = event;
+    const grab = clientY - row.getBoundingClientRect().top;
+    let nudged = false;
     const controller = new AbortController();
     const options = { signal: controller.signal };
     let moving;
@@ -124,6 +126,7 @@ export function reorderQueueRow(row, content, { picked, drop, loadMore }) {
     let frame;
     const shifted = new Map();
     const movement = new WeakMap();
+    const landing = new Map();
     function shift(item, offset) {
       const animate = motionEnabled();
       const start = animate ? doc.defaultView.getComputedStyle(item).translate : null;
@@ -143,35 +146,58 @@ export function reorderQueueRow(row, content, { picked, drop, loadMore }) {
         delete item.dataset.reorderPreview;
       }
       shifted.clear();
+      landing.clear();
     }
     function move(pointer) {
-      const hit = doc.elementFromPoint(pointer.clientX, pointer.clientY);
-      if (!content.contains(hit)) { clear(); return null; }
+      const bounds = content.closest('.now-panel').getBoundingClientRect();
+      if (pointer.clientX < bounds.left || pointer.clientX > bounds.right
+          || pointer.clientY < bounds.top || pointer.clientY > bounds.bottom) { clear(); return null; }
       // Offsets stay stable while translated rows animate between slots.
-      const y = pointer.clientY - content.getBoundingClientRect().top - content.clientTop;
+      const desired = pointer.clientY - content.getBoundingClientRect().top - content.clientTop - grab;
+      const y = desired + row.offsetHeight / 2;
       const slots = [...content.querySelectorAll(queueRowSelector)].map(item => ({
         item, top: item.offsetTop, height: item.offsetHeight, moving: moving.has(queueRowId(item)),
       }));
       const selected = slots.filter(slot => slot.moving);
       const remaining = slots.filter(slot => !slot.moving);
-      if (!selected.length || !remaining.length) { clear(); return null; }
-      let index = remaining.findIndex(slot => y < slot.top + slot.height / 2);
+      if (!selected.length) { clear(); return null; }
+      // Compare against the midpoint between slots, independent of animated neighbours.
+      let index = remaining.findIndex(slot => {
+        const threshold = slot.top + slot.height / 2;
+        return y < threshold + (slot.top < row.offsetTop ? 1 : -1) * row.offsetHeight / 2;
+      });
       if (index < 0) index = remaining.length;
       const after = index === remaining.length;
-      const target = (after ? remaining.at(-1) : remaining[index]).item;
+      const target = (after ? remaining.at(-1) : remaining[index])?.item;
       remaining.splice(index, 0, ...selected);
       let top = slots[0].top;
-      const gap = slots[1].top - top - slots[0].height;
+      const gap = slots.length > 1 ? slots[1].top - top - slots[0].height : 0;
+      // Preserve the grab point between slots. Give the ends a little resistance.
+      const last = slots.at(-1);
+      const clamped = Math.max(top, Math.min(last.top + last.height - row.offsetHeight, desired));
+      const overflow = desired - clamped;
+      const dragTop = clamped + (motionEnabled() ? 20 * Math.tanh(overflow / 40) : 0);
+      const anchorIndex = selected.findIndex(slot => slot.item === row);
+      const above = selected.slice(0, anchorIndex).reduce((sum, slot) => sum + slot.height + gap, 0);
+      let floating = dragTop - above;
       for (const slot of remaining) {
-        const offset = top - slot.top;
-        if (shifted.get(slot.item) !== offset) {
+        const offset = (slot.moving ? floating : top) - slot.top;
+        if (slot.moving) {
+          if (!shifted.has(slot.item)) {
+            animations.get(slot.item)?.cancel();
+            movement.get(slot.item)?.cancel();
+            slot.item.dataset.reorderPreview = 'moving';
+          }
+          slot.item.style.translate = '0px ' + offset + 'px';
+          landing.set(slot.item, top - slot.top);
+          floating += slot.height + gap;
+        } else if (shifted.get(slot.item) !== offset) {
           shift(slot.item, offset);
-          shifted.set(slot.item, offset);
         }
-        if (slot.moving) slot.item.dataset.reorderPreview = 'moving';
+        shifted.set(slot.item, offset);
         top += slot.height + gap;
       }
-      return { target, after, changed: remaining.some((slot, i) => slot !== slots[i]) };
+      return { target, after, changed: Boolean(target) && remaining.some((slot, i) => slot !== slots[i]) };
     }
     let lastScroll = 0;
     function scroll(now) {
@@ -192,13 +218,18 @@ export function reorderQueueRow(row, content, { picked, drop, loadMore }) {
       if (pointer && pointer.pointerId !== pointerId) return;
       controller.abort();
       cancelAnimationFrame(frame);
-      if (!moving) return;
+      if (!moving) {
+        if (nudged) row.style.removeProperty('translate');
+        return;
+      }
       delete doc.body.dataset.queueReordering;
       setTimeout(() => doc.removeEventListener('click', suppressClick, true), 0);
       const placement = commit && row.isConnected && move(pointer);
       if (!placement?.changed) return clear();
       const result = drop(moving, queueRowId(placement.target), placement.after);
       if (result?.then) {
+        // Settle into the proposed slot while waiting for the host.
+        for (const [item, offset] of landing) shift(item, offset);
         void result.then(accepted => { if (!accepted) clear(); }, clear);
         setTimeout(clear, 1800);
       } else clear();
@@ -207,7 +238,14 @@ export function reorderQueueRow(row, content, { picked, drop, loadMore }) {
       if (pointer.pointerId !== pointerId) return;
       if (!(pointer.buttons & 1) || !row.isConnected) return finish(pointer, false);
       if (!moving) {
-        if (Math.hypot(pointer.clientX - clientX, pointer.clientY - clientY) < 5) return;
+        // Follow even tiny movements without stealing a click or a double click.
+        const dy = pointer.clientY - clientY;
+        if (Math.abs(dy) < 3) {
+          if (dy || nudged) row.style.translate = '0px ' + dy + 'px';
+          nudged = true;
+          return;
+        }
+        if (nudged) row.style.removeProperty('translate');
         moving = new Set(picked());
         if (!moving.size) { moving = null; return finish(pointer, false); }
         if (pointer.isTrusted) row.setPointerCapture(pointerId);

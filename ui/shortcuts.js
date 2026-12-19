@@ -35,9 +35,8 @@ function windowsKey(code) {
   return standard[code];
 }
 
-export function setupShortcuts(actions, navigateRecap) {
+export function setupShortcuts(actions, navigateRecap, icon) {
   const byId = id => document.getElementById(id);
-  const list = byId('shortcuts-dialog');
   const editor = byId('shortcut-editor');
   const record = byId('shortcut-record');
   const status = byId('shortcut-status');
@@ -132,11 +131,18 @@ export function setupShortcuts(actions, navigateRecap) {
     refresh();
   }
 
+  const symbols = {
+    'status-popup': 'popup', backward: 'rewind', forward: 'fast', mute: 'muted', enqueue: 'plus',
+    'previous-frame': 'previous', 'next-frame': 'next', 'previous-keyframe': 'rewind', 'next-keyframe': 'fast',
+    'page-back': 'back', 'page-forward': 'forward', 'fullscreen-library': 'expand',
+    'fullscreen-browse': 'panels', albums: 'disc', playlists: 'detailList',
+  };
   for (const action of actions) {
     const row = document.createElement('div');
     row.className = 'shortcut-row';
     const title = document.createElement('span');
-    title.textContent = action.title;
+    title.innerHTML = icon(symbols[action.id] || action.id);
+    title.append(action.title);
     const control = document.createElement('button');
     control.type = 'button';
     control.className = 'shortcut-key';
@@ -147,14 +153,11 @@ export function setupShortcuts(actions, navigateRecap) {
     rows.set(action, control);
   }
   refresh();
-  byId('open-shortcuts').addEventListener('click', () => list.showModal());
-  for (const dialog of [list, editor]) {
-    dialog.addEventListener('click', event => {
-      if (event.button !== 0 || event.target !== dialog) return;
-      const box = dialog.getBoundingClientRect();
-      if (event.clientX < box.left || event.clientX >= box.right || event.clientY < box.top || event.clientY >= box.bottom) dialog.close();
-    });
-  }
+  editor.addEventListener('click', event => {
+    if (event.button !== 0 || event.target !== editor) return;
+    const box = editor.getBoundingClientRect();
+    if (event.clientX < box.left || event.clientX >= box.right || event.clientY < box.top || event.clientY >= box.bottom) editor.close();
+  });
   record.addEventListener('click', () => {
     recording = true;
     status.textContent = 'Можно нажать клавишу или дополнительную кнопку мыши. Esc отменяет ввод.';
@@ -169,7 +172,6 @@ export function setupShortcuts(actions, navigateRecap) {
     if (editor.open && anchor && !editor.contains(event.target) && event.button === 0) editor.close();
   });
   document.addEventListener('contextmenu', event => {
-    if (list.open) return;
     const action = actions.find(item => item.selector && event.target.closest(item.selector));
     const dialog = event.target.closest('dialog');
     if (dialog && !(dialog.id === 'settings-dialog' && action?.id === 'status-popup')) return;

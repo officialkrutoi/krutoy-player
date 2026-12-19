@@ -307,8 +307,8 @@ export function setupDiscordVoice(native, { isGuest, playback, roomInvite, invit
   async function startBroadcast() {
     if (isGuest() || starting || busy || run) return;
     if (!botId) {
-      byId('discord-bot-settings').open = true;
       byId('open-settings').click();
+      document.querySelector('#settings-nav [aria-controls=discord-bot-settings]').click();
       setupStatus.textContent = 'Сохрани токен бота для трансляции.';
       return;
     }

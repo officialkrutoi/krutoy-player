@@ -33,7 +33,7 @@ svg { width: 19px; height: 19px; display: block; flex: none; }
 #check-updates[aria-busy=true] { opacity: .7; }
 .update-button-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .wordmark { justify-self: start; display: flex; align-items: center; gap: 10px; padding: 0; font-size: 17px; font-weight: 750; letter-spacing: -.035em; }
-.brand-icon { background: var(--accent); color: var(--on-accent); width: 35px; height: 35px; border-radius: 11px; display: grid; place-items: center; }
+.brand-icon { width: 32px; height: 32px; display: block; }
 .search { display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--muted); background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 0 12px; height: 41px; }
 .search:focus-within { border-color: var(--accent); }
 .volume-percent { flex: none; inline-size: 4.8ch; white-space: nowrap; text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -405,6 +405,7 @@ select:hover:not(:disabled) { border-color: var(--muted); }
 .queue-row { display: grid; grid-template-columns: 27px minmax(0, 1fr) max-content; align-items: center; border-radius: 6px; padding-inline-start: 4px; }
 .queue-row[data-selected="true"] { background: var(--selection); outline: 1px solid var(--accent); outline-offset: -1px; }
 .queue-row > .art[draggable="true"] { cursor: grab; }
+:root[data-motion=on] .queue-row { transition: background-color 55ms ease, color 145ms ease, box-shadow 210ms var(--settle); }
 .queue-row:hover, .queue-row:focus-within { background: var(--selection); }
 .queue-row[data-queue-reorderable] { touch-action: none; }
 .queue-row[data-queue-reorderable], .queue-row[data-queue-reorderable] :is(.art, .list-text) { cursor: grab; }
@@ -543,12 +544,9 @@ dialog p { color: var(--muted); font-size: 13px; }
 dialog label { display: grid; gap: 5px; font-size: 13px; }
 dialog input { color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 7px; padding: 9px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
-#settings-dialog { width: min(540px, 92vw); }
 .settings-head, .settings-actions { display: flex; align-items: center; gap: 8px; }
 .settings-head { justify-content: space-between; }
 .settings-actions { flex-wrap: wrap; }
-.settings-section { border-top: 1px solid var(--line); padding-top: 14px; }
-.settings-section summary { cursor: pointer; font-size: 14px; font-weight: 650; }
 .settings-section-content { display: grid; gap: 10px; margin-top: 10px; }
 #settings-dialog .settings-search { margin-block-end: 10px; }
 #settings-dialog .settings-search input { background: transparent; border: none; padding: 0; }
@@ -634,7 +632,6 @@ dialog label.settings-toggle { display: flex; align-items: center; gap: 6px; }
 .settings-section .theme-mode, .theme-custom label { display: flex; justify-content: space-between; align-items: center; }
 .theme-custom input[type=color] { width: 56px; height: 30px; padding: 2px; cursor: pointer; }
 .theme-custom input:not([type=color]), .theme-custom select { width: min(220px, 55%); }
-#shortcuts-dialog { width: min(540px, 92vw); max-height: 84vh; }
 #shortcut-editor { width: min(390px, 92vw); }
 #shortcut-editor.shortcut-context { position: fixed; z-index: 110; inset: auto; margin: 0; width: min(265px, calc(100vw - 8px)); max-height: calc(100vh - 8px); padding: 10px; background: var(--surface); border-radius: 8px; box-shadow: var(--floating-shadow); }
 #shortcut-editor.shortcut-context form { gap: 7px; }
@@ -643,7 +640,7 @@ dialog label.settings-toggle { display: flex; align-items: center; gap: 6px; }
 .shortcut-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
 .shortcut-key, .dialog-actions button:not(.accent-button) { background: transparent; border: 0; border-radius: 8px; padding: 6px 10px; color: var(--muted); font-size: 12px; font-weight: 600; }
 .shortcut-key:hover:not(:disabled), .dialog-actions button:not(.accent-button):hover, .shortcut-key[aria-pressed=true] { background: var(--selection); color: var(--on-panel); }
-#shortcut-record, #open-shortcuts { width: 100%; }
+#shortcut-record { width: 100%; }
 .timeline > span, .track-times { user-select: none; }
 
 :root[data-motion=on] dialog {
@@ -761,12 +758,12 @@ dialog label.settings-toggle { display: flex; align-items: center; gap: 6px; }
 .discord-recent-channel:hover { background: var(--selection); }
 .discord-recent-channel small, #discord-channel-status { margin: 0; color: var(--muted); font-size: 11px; }
 .dock-size-menu button { font-weight: 400; }
-#shortcut-record, #open-shortcuts {
+#shortcut-record {
   padding: 9px 12px; border: 1px solid var(--line);
   background: color-mix(in srgb, var(--panel), var(--on-panel) 13%);
   color: var(--on-panel); cursor: pointer;
 }
-#shortcut-record:hover, #shortcut-record[aria-pressed=true], #open-shortcuts:hover { background: var(--selection); border-color: var(--accent); }
+#shortcut-record:hover, #shortcut-record[aria-pressed=true] { background: var(--selection); border-color: var(--accent); }
 #stats-dialog .more-button { margin-block: 7px; padding: 6px 10px; border-radius: 999px; background: var(--surface); color: var(--on-panel); }
 #stats-dialog .more-button:hover { background: var(--selection); }
 
@@ -800,7 +797,6 @@ dialog label.settings-toggle { display: flex; align-items: center; gap: 6px; }
 .section-search::placeholder { color: var(--muted); }
 .content-head .section-search + .collection-play { margin-inline-start: 0; }
 
-#settings-dialog { height: min(650px, 85vh); overflow-y: auto; scrollbar-gutter: stable; }
 #room-dialog { height: min(430px, 85vh); overflow-y: auto; scrollbar-gutter: stable; }
 #library-list[data-fullscreen-flow] {
   grid-template-columns: repeat(var(--flow-total-columns), var(--flow-width)); grid-template-rows: repeat(var(--flow-rows), var(--flow-height));
@@ -832,7 +828,6 @@ input, textarea, [contenteditable=true], .copy-name,
 .track-artist-links small { display: inline; }
 
 .settings-section > h3 { margin: 0; font-size: 14px; font-weight: 650; }
-#settings-dialog .settings-section + .settings-section { margin-block-start: 10px; }
 
 .track-name { display: flex; gap: 5px; min-width: 0; align-items: center; }
 .track-pin-badge { flex: none; color: var(--accent); }
@@ -864,7 +859,7 @@ input, textarea, [contenteditable=true], .copy-name,
 .now-panel:has(#queue-content:not([hidden])) { overflow-anchor: none; }
 .now-panel:has(#queue-content:not([hidden])) > .panel-head { position: sticky; top: 0; background: var(--panel); z-index: 5; }
 .now-panel .panel-head #queue-toggle { margin-inline-start: auto; }
-#track-history-content { padding: 0 0 5px; }
+#track-history-content { padding: 0 0 5px; overflow: clip; }
 .track-history-row { opacity: .55; }
 .track-history-row:hover, .track-history-row:focus-within { opacity: 1; }
 #library-storage-summary { font-size: 12px; line-height: 1.5; }
@@ -940,7 +935,7 @@ input, textarea, [contenteditable=true], .copy-name,
 .room-download-badge[data-state="pending"], .room-download-badge[data-state="stream"] { opacity: .65; }
 @media (prefers-reduced-motion: reduce) { .room-download-badge { animation: none; } }
 
-.queue-row[data-reorder-preview="moving"] { background: var(--selection); }
+.queue-row[data-reorder-preview="moving"] { position: relative; z-index: 3; background: var(--selection); }
 .queue-insert-preview {
   display: grid; grid-template-rows: 0fr; opacity: 0; pointer-events: none;
 }
@@ -952,7 +947,7 @@ input, textarea, [contenteditable=true], .copy-name,
 }
 .now-panel:has(.queue-insert-preview) { overflow-anchor: none; }
 @media (prefers-reduced-motion: no-preference) {
-  :root[data-motion=on] .queue-row[data-queue-reorderable] { transition: background-color 160ms ease, box-shadow 200ms var(--settle), scale 210ms var(--settle); }
+  :root[data-motion=on] .queue-row[data-queue-reorderable] { transition: background-color 55ms ease, box-shadow 200ms var(--settle), scale 210ms var(--settle); }
   :root[data-motion=on] .queue-insert-preview { transition: grid-template-rows 210ms var(--settle), opacity 175ms ease; }
 }
 
@@ -1078,7 +1073,7 @@ input, textarea, [contenteditable=true], .copy-name,
 :root[data-motion=on] :is(.metadata-cover, .now-art, .mini-art) img {
   transition: scale 265ms var(--settle), translate 265ms var(--settle), box-shadow 230ms ease;
 }
-:root[data-motion=on] :is(.track-row, .queue-row, .search-history-row, .album-context button, .journal-entry, .settings-toggle, #stats-dialog tr) {
+:root[data-motion=on] :is(.track-row, .search-history-row, .album-context button, .journal-entry, .settings-toggle, #stats-dialog tr) {
   transition: background-color 165ms ease, color 145ms ease, box-shadow 210ms var(--settle);
 }
 :root[data-motion=on] :is(.icon-button, .dock-actions button, .track-actions button, .queue-row-actions button) > svg {
@@ -1243,14 +1238,14 @@ dialog:not(#cover-viewer, #recap-dialog) { box-shadow: var(--floating-shadow); }
 .album-context button:not(.recycle-action):is(:hover, :focus-visible) svg { opacity: 1; color: var(--accent); }
 :root[data-motion=on] .album-context button svg { transition: scale 210ms var(--lift), color 155ms ease, opacity 155ms ease; }
 :root[data-motion=on] .album-context button:hover svg { scale: 1.09; }
-:is(.settings-section, #stats-dialog) summary {
+#stats-dialog summary {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   list-style: none;
 }
-:is(.settings-section, #stats-dialog) summary::after {
+#stats-dialog summary::after {
   content: '';
   flex: none;
   width: 6px;
@@ -1261,9 +1256,33 @@ dialog:not(#cover-viewer, #recap-dialog) { box-shadow: var(--floating-shadow); }
   rotate: -45deg;
   color: var(--muted);
 }
-:is(.settings-section, #stats-dialog) details[open] > summary::after,
-.settings-section[open] > summary::after { rotate: 45deg; color: var(--accent); }
-.settings-section summary:hover::after { color: var(--accent); }
-:root[data-motion=on] :is(.settings-section, #stats-dialog) summary::after {
+#stats-dialog details[open] > summary::after { rotate: 45deg; color: var(--accent); }
+:root[data-motion=on] #stats-dialog summary::after {
   transition: rotate 220ms var(--settle), color 165ms ease;
 }
+
+/* Keep the size control in the same corner for both views. */
+.queue-current { position: relative; }
+.queue-current .current-size { position: absolute; top: 8px; right: 8px; width: 28px; height: 28px; z-index: 1; }
+.queue-current .current-size svg { width: 16px; height: 16px; }
+.queue-current[data-large=false] { padding-right: 40px; }
+.queue-current[data-large=false] > .icon-button:not(.current-size) { position: absolute; right: 8px; top: 39px; width: 28px; height: 28px; }
+.queue-current > button.art { padding: 0; }
+.queue-current[data-large=true] { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 12px; }
+.queue-current[data-large] { overflow: clip; }
+.queue-current[data-large=true] > .art, .queue-current[data-large=true] .room-queue-row > .art {
+  width: 100%; height: auto; aspect-ratio: 1; border-radius: 9px; scale: none;
+}
+.queue-current[data-large=true] .room-queue-row { grid-template-columns: minmax(0, 1fr) auto auto; padding: 0; gap: 10px; }
+.queue-current[data-large=true] .room-queue-row > .art { grid-column: 1 / -1; }
+.queue-current[data-large=true] .room-cover-button img { width: 100%; height: 100%; }
+.queue-current[data-large=true] .list-text { gap: 5px; }
+.queue-current[data-large=true] .queue-link { text-align: left; }
+.queue-current[data-large=true] .queue-link strong { font-size: 18px; line-height: 1.24; white-space: normal; overflow-wrap: anywhere; }
+.queue-current[data-large=true] .queue-link small { font-size: 13px; }
+.queue-current[data-large=true] > .icon-button { position: absolute; right: 19px; top: 19px; width: 28px; height: 28px; color: white; background: #101010bb; }
+.queue-current[data-large=true] > .icon-button:not(.current-size) { top: 51px; }
+.queue-current[data-large=true]:has(.room-queue-row) > .current-size { top: 5px; right: 8px; }
+.queue-current[data-large=true] > .icon-button:hover { background: #101010ea; }
+.queue-current[data-large=true] > small { padding-right: 30px; }
+.queue-current[data-large=false] > .list-text { min-width: 0; }

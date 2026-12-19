@@ -1,5 +1,4 @@
 import { preferences } from './profile-storage.js';
-import { createLibrarySearch } from './search.js';
 
 const key = 'player-diagnostics-v1';
 let items;
@@ -38,36 +37,6 @@ for (const level of ['warn', 'error']) {
 window.addEventListener('error', event => { if (event.message) report('Ошибка', event.message); });
 window.addEventListener('unhandledrejection', event => report('Ошибка', event.reason));
 
-const dialog = document.getElementById('settings-dialog');
-const input = document.getElementById('settings-search');
-const sections = [...dialog.querySelectorAll('.settings-section')];
-const noResults = document.getElementById('settings-no-results');
-const collapsible = sections.filter(section => section.localName === 'details');
-let opened;
-input.addEventListener('input', () => {
-  const query = input.value.trim();
-  if (!query) {
-    for (const section of sections) section.hidden = false;
-    if (opened) collapsible.forEach((section, index) => { section.open = opened[index]; });
-    opened = undefined;
-    noResults.hidden = true;
-    return;
-  }
-  opened ||= collapsible.map(section => section.open);
-  const matches = createLibrarySearch(query);
-  let visible = 0;
-  for (const section of sections) {
-    section.hidden = !matches(section.textContent, section.dataset.searchLabel);
-    if (section.localName === 'details') section.open = !section.hidden;
-    if (!section.hidden) visible++;
-  }
-  noResults.hidden = Boolean(visible);
-});
-dialog.addEventListener('close', () => {
-  input.value = '';
-  input.dispatchEvent(new Event('input'));
-  for (const section of collapsible) section.open = section.hasAttribute('data-open-by-default');
-});
 document.getElementById('settings-log-copy').onclick = () => {
   const selection = log.value.slice(log.selectionStart, log.selectionEnd);
   void navigator.clipboard.writeText(selection || log.value).catch(error => report('Ошибка копирования', error));
