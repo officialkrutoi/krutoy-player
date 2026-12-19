@@ -1138,33 +1138,42 @@ input, textarea, [contenteditable=true], .copy-name,
 .library-order-check { color: var(--accent); }
 .library-layout-menu .settings-toggle { display: flex; align-items: center; gap: 8px; padding: 8px 6px; }
 .settings-toggle { cursor: pointer; }
+input[type=checkbox] {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  cursor: pointer;
+  accent-color: var(--accent);
+}
+input[type=checkbox]:disabled { opacity: .48; cursor: default; }
+input[type=checkbox]:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 @media (forced-colors: none) {
-  .settings-toggle input[type=checkbox] {
+  input[type=checkbox] {
     appearance: none;
     display: grid;
-    align-items: center;
-    flex: none;
-    width: 30px;
-    height: 18px;
-    padding: 2px;
-    margin: 0;
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    background: color-mix(in srgb, var(--on-panel) 13%, var(--panel));
-    cursor: pointer;
+    place-items: center;
+    border: 1.5px solid color-mix(in srgb, var(--on-panel) 52%, var(--panel));
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--on-panel) 6%, var(--panel));
   }
-  .settings-toggle input[type=checkbox]::before {
+  label:hover input[type=checkbox]:enabled { border-color: var(--accent); }
+  input[type=checkbox]:checked { background: var(--accent); border-color: var(--accent); }
+  input[type=checkbox]::before {
     content: '';
     width: 12px;
-    height: 12px;
-    border-radius: 50%;
-    background: var(--on-panel);
+    height: 10px;
+    background: var(--on-accent);
+    clip-path: polygon(0 46%, 14% 30%, 39% 57%, 85% 0, 100% 14%, 39% 94%);
+    opacity: 0;
+    transform: scale(.65);
   }
-  .settings-toggle input[type=checkbox]:checked { background: var(--accent); border-color: var(--accent); }
-  .settings-toggle input[type=checkbox]:checked::before { translate: 12px 0; background: var(--on-accent); }
-  .settings-toggle input[type=checkbox]:disabled { opacity: .48; cursor: default; }
+  input[type=checkbox]:checked::before { opacity: 1; transform: scale(1); }
+  :root[data-motion=on] input[type=checkbox]::before {
+    transition: opacity 95ms ease, transform 155ms var(--settle);
+  }
 }
-:root[data-motion=on] .settings-toggle input[type=checkbox]::before { transition: translate 215ms var(--settle), background-color 155ms ease; }
 :root[data-motion=on] :is(.library-layout-menu label, .shortcut-row, .discord-recent-channel, .profile-folder, option) {
   transition: background-color 160ms ease, color 145ms ease, border-color 160ms ease;
 }
