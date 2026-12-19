@@ -188,6 +188,18 @@ export function setupShortcuts(actions, navigateRecap) {
     action.run();
   }
 
+  window.addEventListener('player-panel-mounted', ({ detail: doc }) => {
+    doc.addEventListener('keydown', event => {
+      if (event.defaultPrevented || event.isComposing || blocksShortcuts()
+          || event.target.closest('textarea, select, input, [contenteditable]')) return;
+      const binding = fromEvent(event);
+      const action = actions.find(item => ['undo', 'redo'].includes(item.id) && key(item) === binding);
+      if (!action) return;
+      event.preventDefault();
+      if (!event.repeat) runShortcut(action);
+    }, true);
+  });
+
   document.addEventListener('keydown', event => {
     if (event.isComposing) return;
     if (editor.open) {

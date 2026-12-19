@@ -49,6 +49,24 @@ export class PlaybackQueue {
     this.repeat = repeat;
   }
 
+  snapshot() {
+    return {
+      entries: this.entries.map(({ id, track, manual }) => ({ id, track, manual })),
+      position: this.position, repeat: this.repeat, shuffle: this.shuffle,
+      original: [...this.#original], played: [...this.#playedThisCycle], cycleLast: this.#cycleLast,
+    };
+  }
+
+  restoreSnapshot(state) {
+    this.entries = state.entries.map(entry => ({ ...entry }));
+    this.position = state.position;
+    this.repeat = state.repeat;
+    this.shuffle = state.shuffle;
+    this.#original = [...state.original];
+    this.#playedThisCycle = new Set(state.played);
+    this.#cycleLast = state.cycleLast;
+  }
+
   get current() {
     return this.entries[this.position];
   }

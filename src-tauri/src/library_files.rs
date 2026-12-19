@@ -1,3 +1,5 @@
+#[path = "file_history.rs"]
+pub mod history;
 use lofty::{
     config::WriteOptions,
     file::TaggedFileExt,
@@ -124,13 +126,15 @@ pub async fn write_metadata(
     window: tauri::WebviewWindow,
     path: String,
     changes: Changes,
+    id: String,
 ) -> Result<(), String> {
     if window.label() != "main" {
         return Err("Недоступно".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         let _lock = crate::SCAN_LOCK.lock().map_err(|e| e.to_string())?;
-        rewrite(checked(&path)?, changes).map_err(|e| format!("Не удалось записать теги. {e}"))
+        history::save(id, history::edit(checked(&path)?, changes)?);
+        Ok(())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -156,6 +160,7 @@ unsafe fn recycle(paths: &[PathBuf]) -> windows::core::Result<()> {
 pub async fn recycle_tracks(
     window: tauri::WebviewWindow,
     paths: Vec<String>,
+    id: String,
 ) -> Result<Vec<String>, String> {
     if window.label() != "main" {
         return Err("Недоступно".into());
@@ -170,15 +175,11 @@ pub async fn recycle_tracks(
             CoInitializeEx(None, COINIT_APARTMENTTHREADED)
                 .ok()
                 .map_err(|e| e.to_string())?;
-            let result = recycle(&files);
+            let result = history::delete(&files);
             CoUninitialize();
-            let removed: Vec<_> = paths
-                .into_iter()
-                .filter(|s| matches!(Path::new(s).try_exists(), Ok(false)))
-                .collect();
-            if removed.is_empty() {
-                result.map_err(|e| e.to_string())?;
-            }
+            let items = result?;
+            let removed = history::paths(&items);
+            if !removed.is_empty() { history::save(id, history::Change::Bin(items)); }
             Ok(removed)
         })
         .join()

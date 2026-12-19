@@ -119,6 +119,7 @@ export function setupPanels(workspace, leftHandle, rightHandle, documents) {
       doc.head.append(stylesheet);
       floating.set(id, child);
       documents.add(doc);
+      window.dispatchEvent(new CustomEvent('player-panel-mounted', { detail: doc }));
       refresh();
       const watcher = setInterval(() => {
         if (!child.closed) return;

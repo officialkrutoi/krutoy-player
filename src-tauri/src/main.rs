@@ -714,6 +714,8 @@ fn main() {
             telegram::telegram_token,
             telegram::telegram_request,
             desktop_features::notify_track,
+            library_files::history::apply_file_change,
+            library_files::history::forget_change,
             library_files::write_metadata,
             library_files::recycle_tracks,
             desktop_features::download_room_track,
