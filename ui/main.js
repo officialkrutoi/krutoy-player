@@ -5,7 +5,7 @@ import { setTrackAccent } from './theme.js';
 import { discordTrackTitle, setupDiscordPresence } from './discord-presence.js';
 import { setupDiscordVoice } from './discord-voice.js';
 import { setupDiscordListening } from './discord-listening.js';
-import { animateLayout, animatePage, animateScale, motionEnabled, pressFeedback } from './motion.js';
+import { animateLayout, animatePage, animateScale, animateTrackChange, motionEnabled, pressFeedback, settle } from './motion.js';
 import { setupTelegram } from './telegram.js';
 import { report } from './diagnostics.js';
 import { animateQueueChange, queueInsertPreview, queueRowId, queueRowSelector, queueTrackKey, reorderQueueRow, scrollQueue } from './pointer-reorder.js';
@@ -58,6 +58,7 @@ const paths = {
   repeatOne: '<path d="m17 2 4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4m14-1v2a3 3 0 0 1-3 3H3M10 10.5 12.5 9v6m-2 0h4"/>',
   history: '<path d="M3 4v6h6m-6 0a9 9 0 1 1 1 7"/><path d="M12 7v5l4 2"/>',
   queue: '<path d="M3 5h17M3 11h17M3 17h9m5-2 4 3-4 3Z"/>',
+  recycle: '<path d="M3 6h18M9 6V3h6v3m-9 0 1 15h10l1-15M10 10v7m4-7v7"/>',
   tag: '<path d="M3 4h8l10 10-7 7L3 10Z"/><circle cx="7" cy="8" r="1"/>',
   grid: '<path d="M5 5h2v2H5zm6 0h2v2h-2zm6 0h2v2h-2zM5 11h2v2H5zm6 0h2v2h-2zm6 0h2v2h-2zM5 17h2v2H5zm6 0h2v2h-2zm6 0h2v2h-2z" fill="currentColor"/>',
   back: '<path d="m15 5-7 7 7 7"/>',
@@ -353,6 +354,7 @@ function notify(message) {
   clearTimeout(notice);
   status.textContent = message;
   status.hidden = false;
+  animatePage(status);
   notice = setTimeout(() => { status.hidden = true; }, 4800);
 }
 
@@ -841,17 +843,31 @@ function closeAlbumContext(restoreFocus = false) {
   pinTarget = null;
 }
 
+const contextIcons = new Map([
+  ['Добавить в очередь', 'queue'], ['Добавить в цикл', 'repeat'],
+  ['Создать плейлист', 'plus'], ['Добавить в плейлист', 'detailList'],
+  ['Закрепить', 'pin'], ['Открепить', 'pin'], ['Показать в проводнике', 'folder'],
+  ['Изменить сведения', 'tag'], ['Переместить в корзину…', 'recycle'],
+  ['Удалить из очереди', 'close'], ['Удалить из плейлиста', 'close'],
+  ['Удалить плейлист', 'close'], ['Переименовать', 'tag'],
+]);
+
 function openContext(event, control, actions) {
   event.preventDefault();
   clearTimeout(albumClick);
   pinTarget = control;
   const menu = byId('album-context');
-  menu.replaceChildren(...actions.map(([label, action]) => button('', label, () => {
-    closeAlbumContext();
-    if (label === 'Удалить из очереди') {
-      fileDialog('Удалить из очереди?', 'Файлы останутся на диске.', 'Удалить', action);
-    } else action();
-  })));
+  menu.replaceChildren(...actions.map(([label, action]) => {
+    const symbol = contextIcons.get(label);
+    const item = button(symbol === 'recycle' ? 'recycle-action' : '', label, () => {
+      closeAlbumContext();
+      if (label === 'Удалить из очереди') {
+        fileDialog('Удалить из очереди?', 'Файлы останутся на диске.', 'Удалить', action);
+      } else action();
+    });
+    if (symbol) item.insertAdjacentHTML('afterbegin', icon(symbol));
+    return item;
+  }));
   menu.hidden = false;
   const rect = control.getBoundingClientRect();
   menu.style.left = Math.max(0, Math.min(event.clientX || rect.left, innerWidth - menu.offsetWidth - 4)) + 'px';
@@ -997,7 +1013,10 @@ function fileDialog(title, description, submitText, apply) {
   form.append(node('h2', '', title), node('p', '', description), fields, error, actions);
   dialog.append(form);
   document.body.append(dialog);
-  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  dialog.addEventListener('close', () => {
+    const exit = dialog.getAnimations().filter(effect => effect.transitionProperty === 'opacity');
+    void Promise.allSettled(exit.map(effect => effect.finished)).then(() => dialog.remove());
+  }, { once: true });
   dialog.addEventListener('cancel', event => { if (submit.disabled) event.preventDefault(); });
   form.onsubmit = async event => {
     event.preventDefault();
@@ -1442,7 +1461,7 @@ const coverViewer = byId('cover-viewer');
 const coverPreview = byId('cover-preview');
 const coverSurface = byId('cover-surface');
 coverSurface.addEventListener('pointermove', event => {
-  if (event.pointerType === 'touch') return;
+  if (!motionEnabled() || event.pointerType === 'touch') return;
   const bounds = coverSurface.getBoundingClientRect();
   if (!bounds.width || !bounds.height) return;
   const offset = (position, start, size) => Math.max(-0.5, Math.min(0.5, (position - start) / size - 0.5));
@@ -1452,6 +1471,7 @@ coverSurface.addEventListener('pointermove', event => {
 });
 const resetCoverTilt = () => { coverPreview.style.transform = ''; };
 coverSurface.addEventListener('pointerleave', resetCoverTilt);
+window.addEventListener('player-motion-change', resetCoverTilt);
 coverSurface.addEventListener('pointercancel', resetCoverTilt);
 coverViewer.addEventListener('close', () => { resetCoverTilt(); if (!coverViewer.open) clearCoverFrame(); });
 document.addEventListener('pointerdown', event => {
@@ -2050,9 +2070,12 @@ function beginQueueDrag(control, tracks) {
     if (target?.showRows) queuePreview.show(target.before);
     else if (queuePreview.visible) queuePreview.hide();
   }
-  function scroll() {
+  let lastScroll = 0;
+  function scroll(now) {
     if (!queuePreview.visible) { scrollFrame = undefined; return; }
-    if (scrollQueue(content, lastEvent)) drag.move(lastEvent);
+    const elapsed = now - lastScroll;
+    lastScroll = now;
+    if (scrollQueue(content, lastEvent, elapsed)) drag.move(lastEvent);
     scrollFrame = requestAnimationFrame(scroll);
   }
   const drag = {
@@ -2110,7 +2133,13 @@ function beginQueueDrag(control, tracks) {
       activeQueuePreview = undefined;
       for (const art of queuePreview.group.querySelectorAll('.art')) clipFrameObserver.unobserve(art);
       clipFrameObserver.unobserve(cover);
-      preview.remove();
+      if (motionEnabled()) {
+        const exit = preview.animate([
+          { opacity: 1, scale: 1 },
+          { opacity: 0, scale: drop ? .84 : .96, translate: drop ? '-8px -6px' : '0 6px' },
+        ], { duration: 155, easing: settle, fill: 'forwards' });
+        exit.finished.then(() => preview.remove(), () => preview.remove());
+      } else preview.remove();
       if (!drop) {
         restoreLibraryMode();
         if (opened) {
@@ -2977,8 +3006,9 @@ function renderArtistCatalog(content, groups, heading) {
     ordered.set(grid, sorted);
     const play = isPinned ? pinnedPlay : split ? regularPlay : commonPlay;
     play.disabled = !sorted.length;
-    grid.replaceChildren(...sorted.map(group => cards.get(group.id)));
-    if (animated) animateScale(grid);
+    const update = () => grid.replaceChildren(...sorted.map(group => cards.get(group.id)));
+    if (animated) animateLayout(grid, '.group-card', update);
+    else update();
   }
 
   function refreshSections() {
@@ -3662,6 +3692,7 @@ function replaceArt(id, track, previewUrl) {
     }, { once: true });
   }
   previous.replaceWith(next);
+  if (track.path && !next.hidden) animateScale(next);
 }
 
 let playingArtwork;
@@ -4252,6 +4283,8 @@ function playEntry(entry, { resume = true, position = 0, previousInRoom = false 
   title.disabled = false;
   byId('open-current-track').disabled = false;
   byId('mini-artist').textContent = labelFor(track);
+  animateTrackChange(title, byId('now-artist'));
+  animateTrackChange(byId('mini-title'), byId('mini-artist'));
   byId('mini-artist').disabled = !artistsFor(track).length;
   updateNowLinks();
   media.volume = localVolume;
@@ -6238,8 +6271,8 @@ async function toggleAlbumFullscreen(origin) {
       });
       if (next === 'library') flowFullscreenLibrary(true);
       for (const surface of surfaces) {
-        if (motionEnabled()) surface.animate({ opacity: [0, 1] },
-          { id: 'panel-fullscreen', duration: 180, easing: 'ease-out' });
+        if (motionEnabled()) surface.animate({ opacity: [0, 1], translate: ['0 5px', 'none'] },
+          { id: 'panel-fullscreen', duration: 240, easing: settle });
       }
     }
   } catch (error) {
@@ -6546,7 +6579,7 @@ function setupTabReorder(browseTabs, browseTabOrder, pinnedGrid = false) {
         if (view === 'albums' && !selected) renderMain();
       }
       if (motionEnabled()) {
-        tabDropEffect = tab.animate([{ translate: offset }, { translate: '0px' }], { duration: 150, easing: 'ease-out' });
+        tabDropEffect = tab.animate([{ translate: offset }, { translate: '0px' }], { duration: 245, easing: settle });
       }
     } else if (tab.parentElement === browseTabs) {
       browseTabs.insertBefore(tab, originalNext?.parentElement === browseTabs ? originalNext : null);

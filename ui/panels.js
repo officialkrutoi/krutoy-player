@@ -165,8 +165,9 @@ export function setupPanels(workspace, leftHandle, rightHandle, documents) {
     });
     grip.addEventListener('pointermove', event => {
       if (!grip.hasPointerCapture(event.pointerId)) return;
-      if (hint) delete hint.dataset.dockEdge;
       const hit = dropTarget(event);
+      if (hint === hit?.panel && hint?.dataset.dockEdge === hit?.edge) return;
+      if (hint) delete hint.dataset.dockEdge;
       hint = hit?.panel;
       if (hint) hint.dataset.dockEdge = hit.edge;
     });
@@ -339,7 +340,7 @@ export function setupPanels(workspace, leftHandle, rightHandle, documents) {
       apply(root);
     } else if (coverGrid && keepCoversDuringCollapse && motionEnabled()
         && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      coverGridRelease ??= setTimeout(unfreezeCoverGrid, 210);
+      coverGridRelease ??= setTimeout(unfreezeCoverGrid, 225);
     } else unfreezeCoverGrid();
     visitSplits(workspace.firstElementChild, (element, branch) => {
       if (branch.axis !== 'x') return;
@@ -594,7 +595,7 @@ export function setupPanels(workspace, leftHandle, rightHandle, documents) {
       const started = performance.now();
       function tick(now) {
         if (!group.isConnected) return;
-        const progress = Math.min(1, (now - started) / 180);
+        const progress = motionEnabled() ? Math.min(1, (now - started) / 265) : 1;
         resize(start + (target - start) * (1 - (1 - progress) ** 3));
         if (progress < 1) resizeFrame = requestAnimationFrame(tick);
         else save();
@@ -655,6 +656,9 @@ export function setupPanels(workspace, leftHandle, rightHandle, documents) {
         if (panels[id].ownerDocument !== child.document) child.document.body.append(panels[id]);
         const source = document.documentElement;
         const target = child.document.documentElement;
+        if (target.dataset.motion !== 'off' && source.dataset.motion === 'off') {
+          for (const effect of child.document.getAnimations()) effect.cancel();
+        }
         target.dataset.theme = source.dataset.theme;
         target.toggleAttribute('data-track-accent-motion', source.hasAttribute('data-track-accent-motion'));
         for (const [setting, value] of Object.entries(source.dataset)) {

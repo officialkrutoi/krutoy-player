@@ -1,3 +1,4 @@
+import { animateScale, animateTrackChange } from './motion.js';
 import { preferences } from './profile-storage.js';
 let hideTimer;
 let firstDeadline = 0;
@@ -88,6 +89,8 @@ window.showTrack = ({ title, artist, cover, manual, sender }) => {
   image.hidden = !cover;
   if (cover) image.src = cover;
   else image.removeAttribute('src');
+  animateScale(document.querySelector('.art'));
+  animateTrackChange(document.getElementById('title'), document.getElementById('artist'));
   hovered = document.body.matches(':hover');
   firstDeadline = performance.now() + (manual ? 2000 : 5000);
   scheduleHide();

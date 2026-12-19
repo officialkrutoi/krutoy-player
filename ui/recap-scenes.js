@@ -165,10 +165,18 @@ function huntScene(surface, page, context) {
     const frame = Math.floor(phase * 500);
     if (motion() && lastFrame !== frame) {
       lastFrame = frame;
-      const scale = phase * (camera.path.length - 1);
+      const scale = phase * phase * (3 - 2 * phase) * (camera.path.length - 1);
       const start = Math.min(camera.path.length - 2, Math.floor(scale));
       const progress = scale - start;
-      const [x, y, zoom, rotation] = camera.path[start].map((value, i) => value + (camera.path[start + 1][i] - value) * progress);
+      // Keep camera velocity continuous across the middle pose.
+      const [x, y, zoom, rotation] = camera.path[start].map((value, i) => {
+        const next = camera.path[start + 1][i];
+        const from = (next - (camera.path[start - 1]?.[i] ?? value)) / 2;
+        const to = ((camera.path[start + 2]?.[i] ?? next) - value) / 2;
+        const t = progress;
+        return value + (next - value) * t * t * (3 - 2 * t)
+          + from * t * (1 - t) ** 2 - to * t * t * (1 - t);
+      });
       wall.style.transform = 'translate(' + x + '%, ' + y + '%) rotate(' + rotation + 'deg) scale(' + zoom + ')';
     }
     const nextCell = motion() && phase < .79 ? (Math.floor(phase * 9) * 7 + camera.target + 2) % camera.size : camera.target;
@@ -218,7 +226,7 @@ function deckScene(surface, page, context) {
       void last.animate([
         { opacity: 1, transform: 'none' },
         { opacity: 0, transform: 'translateX(' + direction * -105 + '%) rotate(' + direction * -13 + 'deg)' },
-      ], { duration: 325, easing: 'ease-in', fill: 'both' }).finished.catch(() => {}).then(() => last.remove());
+      ], { duration: 340, easing: 'cubic-bezier(.4,.02,.72,.44)', fill: 'both' }).finished.catch(() => {}).then(() => last.remove());
     }
     face = element('span', 'recap-deck-face');
     face.append(cover(artOf(item, context.assets), 'recap-deck-art'));

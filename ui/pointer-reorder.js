@@ -1,4 +1,4 @@
-import { motionEnabled } from './motion.js';
+import { motionEnabled, settle } from './motion.js';
 
 export const queueRowSelector = '[data-queue-entry], [data-room-queue-id]';
 export const queueRowId = row => row.dataset.queueEntry ?? row.dataset.roomQueueId;
@@ -6,12 +6,9 @@ export const queueTrackKey = (title, artist) => JSON.stringify([title, artist ||
 const animatedRows = queueRowSelector + ', [data-room-pending-entry], .queue-current, .track-history-row, .queue-insert-preview, .queue-preview-row';
 const animationId = row => queueRowId(row) ?? row.dataset.roomPendingEntry;
 const animations = new WeakMap();
-const dragMotion = () => motionEnabled() && !matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 export function animateQueueChange(content, change) {
-  const drag = dragMotion();
-  const playback = dragMotion();
-  if ((!drag && !playback) || content.hidden || !content.childElementCount) return change();
+  if (!motionEnabled() || content.hidden || !content.childElementCount) return change();
   const pane = content.closest('.now-panel');
   function visibleRows(captureMotion = false) {
     const { top, bottom } = pane.getBoundingClientRect();
@@ -41,18 +38,19 @@ export function animateQueueChange(content, change) {
   const repeatButton = content.querySelector('.queue-loop');
   if (previousMode && repeatButton && previousMode !== repeatButton.dataset.mode) {
     repeatButton.querySelector('svg')?.animate([{ opacity: .55 }, { opacity: 1 }],
-      { duration: 140, easing: 'ease-out' });
+      { duration: 190, easing: settle });
   }
-  const trackChanged = playback && (oldCurrent?.dataset.queueCurrentEntry !== current?.dataset.queueCurrentEntry
+  const trackChanged = (oldCurrent?.dataset.queueCurrentEntry !== current?.dataset.queueCurrentEntry
     || oldCurrent?.dataset.queueTrack !== current?.dataset.queueTrack);
+  let arrivals = 0;
   for (const { row, top, id, track } of visibleRows()) {
     if (looping && trackChanged && (row === current || (id != null && id === oldCurrent?.dataset.queueCurrentEntry))) {
       // Bring the previous song back at the tail without flying over the other rows.
       const entering = row === current;
       animations.set(row, row.animate([
-        { opacity: 0, transform: entering ? 'translateY(12px)' : 'translateX(-14px)' },
+        { opacity: 0, transform: entering ? 'translateY(10px) scale(.985)' : 'translateX(-10px) scale(.985)' },
         { opacity: 1, transform: 'none' },
-      ], { duration: 260, delay: entering ? 0 : 55, fill: 'backwards', easing: 'cubic-bezier(.2,.7,.3,1)' }));
+      ], { duration: 290, delay: entering ? 0 : 42, fill: 'backwards', easing: settle }));
       continue;
     }
     let before;
@@ -63,18 +61,16 @@ export function animateQueueChange(content, change) {
         appear = true;
       } else {
         before = currentPosition;
-        if (!playback || before?.opacity === undefined) continue;
+        if (before?.opacity === undefined) continue;
       }
     } else if (row.matches('.track-history-row')) {
       before = trackChanged && track === currentPosition?.track ? currentPosition : history.get(track);
-      if (!trackChanged && (!playback || before?.opacity === undefined)) continue;
+      if (!trackChanged && before?.opacity === undefined) continue;
       appear = trackChanged && !before;
     } else if (row.matches('.queue-insert-preview')) {
-      if (!drag) continue;
       before = prior.find(item => item.row === row);
     } else if (id !== undefined) {
       before = entries.get(id);
-      if (!drag && !trackChanged && (!playback || before?.opacity === undefined)) continue;
       if (!before && trackChanged && id === oldCurrent?.dataset.queueCurrentEntry) before = currentPosition;
       if (!before && !known.has(id)) {
         const index = previews.findIndex(preview => preview.track === track);
@@ -94,15 +90,21 @@ export function animateQueueChange(content, change) {
       from.opacity = startOpacity;
       to.opacity = opacity;
     }
-    animations.set(row, row.animate([from, to], { duration: 195, easing: 'cubic-bezier(.2,.7,.3,1)' }));
+    const delay = appear && !before ? Math.min(arrivals++, 4) * 14 : 0;
+    animations.set(row, row.animate([from, to], {
+      duration: Math.min(310, 210 + Math.abs(distance) * .55), delay, fill: 'backwards', easing: settle,
+    }));
   }
 }
 
-export function scrollQueue(content, event) {
+export function scrollQueue(content, event, elapsed) {
   const pane = content.closest('.now-panel');
   const bounds = pane.getBoundingClientRect();
   if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) return false;
-  const delta = event.clientY < bounds.top + 32 ? -12 : event.clientY > bounds.bottom - 38 ? 12 : 0;
+  const edge = 44;
+  const depth = Math.max(0, edge - (bounds.bottom - event.clientY)) - Math.max(0, edge - (event.clientY - bounds.top));
+  if (!depth) return false;
+  const delta = Math.sign(depth) * Math.max(1, (depth / edge) ** 2 * Math.min(elapsed, 32) * 1.05);
   const prior = pane.scrollTop;
   pane.scrollTop += delta;
   return prior !== pane.scrollTop;
@@ -123,7 +125,7 @@ export function reorderQueueRow(row, content, { picked, drop, loadMore }) {
     const shifted = new Map();
     const movement = new WeakMap();
     function shift(item, offset) {
-      const animate = dragMotion();
+      const animate = motionEnabled();
       const start = animate ? doc.defaultView.getComputedStyle(item).translate : null;
       movement.get(item)?.cancel();
       const end = offset ? '0px ' + offset + 'px' : 'none';
@@ -131,7 +133,7 @@ export function reorderQueueRow(row, content, { picked, drop, loadMore }) {
       else item.style.removeProperty('translate');
       if (animate && start !== end && item.isConnected) {
         movement.set(item, item.animate([{ translate: start }, { translate: end }], {
-          duration: 165, easing: 'cubic-bezier(.2,.7,.3,1)',
+          duration: moving.has(queueRowId(item)) ? 140 : 205, easing: settle,
         }));
       }
     }
@@ -171,9 +173,12 @@ export function reorderQueueRow(row, content, { picked, drop, loadMore }) {
       }
       return { target, after, changed: remaining.some((slot, i) => slot !== slots[i]) };
     }
-    function scroll() {
+    let lastScroll = 0;
+    function scroll(now) {
       if (!row.isConnected) return finish(null, false);
-      if (scrollQueue(content, lastEvent)) {
+      const elapsed = now - lastScroll;
+      lastScroll = now;
+      if (scrollQueue(content, lastEvent, elapsed)) {
         loadMore?.(lastEvent);
         move(lastEvent);
       }
@@ -237,7 +242,7 @@ export function queueInsertPreview(content, tracks, createRow) {
     const anchor = before || content.querySelector(':scope > .more-button');
     if (group.parentNode !== content || group.nextElementSibling !== anchor) {
       const place = () => content.insertBefore(group, anchor);
-      if (animate && group.parentNode === content && dragMotion()) animateQueueChange(content, place);
+      if (animate && group.parentNode === content && motionEnabled()) animateQueueChange(content, place);
       else place();
     }
   }
@@ -261,8 +266,8 @@ export function queueInsertPreview(content, tracks, createRow) {
       visible = false;
       clearTimeout(removal);
       group.removeAttribute('data-visible');
-      if (!dragMotion()) group.remove();
-      else if (group.isConnected) removal = setTimeout(() => group.remove(), 180);
+      if (!motionEnabled()) group.remove();
+      else if (group.isConnected) removal = setTimeout(() => group.remove(), 230);
     },
   };
 }

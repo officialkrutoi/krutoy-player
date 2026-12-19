@@ -1,3 +1,4 @@
+import { animateTrackChange, animateScale } from './motion.js';
 import { queueTrackKey, reorderQueueRow } from './pointer-reorder.js';
 export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQueue, onQueueChange, onTransportChange, onProposals, onHostEnd, previewCover, onRoomTrack, onRoomStatus, getNickname, getProfileKey, downloadTrack, contextMenu, queueSelection, openTrack, queueTrackLinks, applyQueueEdit, queueNotice, discordBroadcast, getDiscordOutput, getDiscordUser, onDiscordOutput, localPreviousTrack, playGuestHistory }) {
   const byId = id => document.getElementById('room-' + id);
@@ -505,9 +506,12 @@ export function setupListeningRoom({ pauseLocal, getPlayback, getVolume, openQue
         byId('mini-title').textContent = byId('preview-title').textContent = track?.title || 'Трек не выбран';
         byId('preview-title').disabled = byId('mini-title').disabled = !track;
         byId('mini-artist').textContent = track?.artist || 'Ведущий';
+        animateTrackChange(byId('mini-title'), byId('mini-artist'));
+        animateScale(byId('preview-title'));
         for (const image of [byId('mini-cover'), byId('preview-cover')]) {
           image.hidden = !track?.cover;
           if (track?.cover) {
+            animateScale(image);
             image.src = asset(who, 'cover', track.id);
             image.alt = track.title;
             image.onclick = () => previewCover(image.src, track.title, track.video && asset(who, 'audio', track.id));

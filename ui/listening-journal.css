@@ -65,3 +65,10 @@
   #stats-dialog .journal-table .journal-last { width: 74px; }
   .journal-current-activity { margin-inline-start: 0; }
 }
+
+:root[data-motion=on] #journal-hours button::before {
+  transition: transform 320ms var(--settle), background-color 170ms ease;
+}
+@starting-style {
+  :root[data-motion=on] #journal-hours button::before { transform: scaleY(.025); }
+}

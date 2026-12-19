@@ -29,3 +29,8 @@ body { user-select: none; }
 body { padding-right: 26px; }
 #popup-close { position: absolute; top: 3px; right: 3px; width: 20px; height: 20px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 4px; background: transparent; color: inherit; line-height: 1; font-size: 17px; cursor: pointer; }
 #popup-close:hover, #popup-close:focus-visible { background: color-mix(in srgb, var(--panel), var(--on-panel) 12%); }
+:root[data-motion=on] :is(button, .art) {
+  transition: scale 190ms cubic-bezier(.2,.78,.22,1), background-color 160ms ease, color 160ms ease;
+}
+:root[data-motion=on] :is(button:enabled, .art):hover { scale: 1.055; }
+:root[data-motion=on] :is(button:enabled, .art):active { scale: .94; }
