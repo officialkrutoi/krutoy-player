@@ -349,7 +349,6 @@ export function setupYearlyRecap({ developer, getReport, savePlaylist, openPlayl
     const preview = year !== publicYear;
     if (!year || dialog.open) return;
     byId('stats-dialog').close();
-    byId('settings-dialog').close();
     const token = ++request;
     index = 0;
     story = scene = renderedPlaylist = undefined;

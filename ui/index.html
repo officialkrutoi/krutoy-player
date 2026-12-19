@@ -453,7 +453,7 @@
   <div id="drop-zone" class="drop-zone" popover="manual"><span data-icon="folder"></span><span id="drop-zone-label"></span></div>
   <dialog id="settings-dialog" aria-labelledby="settings-title">
     <aside class="settings-sidebar">
-      <h2 id="settings-title"><img class="brand-icon" src="./player.ico" alt="">Настройки</h2>
+      <h2 id="settings-title"><button id="settings-home" type="button" title="К основным настройкам"><img class="brand-icon" src="./player.ico" alt="">Настройки</button></h2>
       <label class="search settings-search">
         <span data-icon="search"></span>
         <input id="settings-search" type="search" aria-label="Поиск по настройкам" placeholder="Поиск настроек" autocomplete="off">
@@ -601,12 +601,6 @@
               <button class="accent-button" id="add" type="button"><span data-icon="plus"></span> Подключить папки</button>
               <button class="icon-button" id="refresh" type="button" title="Обновить медиатеку. Shift + клик перечитает все файлы." aria-label="Обновить медиатеку" data-icon="refresh"></button>
             </div>
-          </div>
-        </section>
-        <section class="settings-section" id="listening-settings" data-page="library" data-symbol="stats">
-          <h3>Статистика</h3>
-          <div class="settings-section-content">
-            <div id="settings-stats"></div>
           </div>
         </section>
       </div>

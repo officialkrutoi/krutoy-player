@@ -5919,7 +5919,6 @@ for (const control of statsPageButtons) {
 }
 function closeStatsView() {
   byId('stats-dialog').close();
-  byId('settings-dialog').close();
 }
 function prepareStats() {
   byId('stats-rare').open = byId('stats-unplayed').open = false;
@@ -6744,7 +6743,7 @@ if (navigator.mediaSession) {
   }
 }
 byId('add').addEventListener('click', addFolders);
-const openSettings = setupSettings({ icon, refreshFolders: refreshFolderStorage, prepareStats });
+const openSettings = setupSettings({ icon, refreshFolders: refreshFolderStorage });
 byId('refresh').addEventListener('click', event => scan(event.shiftKey));
 byId('home').addEventListener('click', () => openAlbum(null));
 function setupTabReorder(browseTabs, browseTabOrder, pinnedGrid = false) {

@@ -19,14 +19,13 @@ const fieldIcons = {
   'discord-voice-mode': 'mic', 'discord-bot-channel': 'integrations', 'discord-bot-token': 'key',
 };
 
-export function setupSettings({ icon, refreshFolders, prepareStats }) {
+export function setupSettings({ icon, refreshFolders }) {
   const byId = id => document.getElementById(id);
   const dialog = byId('settings-dialog');
   const input = byId('settings-search');
   const nav = byId('settings-nav');
   const scroll = byId('settings-scroll');
   const sections = [...scroll.querySelectorAll('.settings-section')];
-  const stats = byId('stats-dialog');
   const shortcutSearch = byId('shortcut-search');
   const filterKeys = () => {
     const matches = createLibrarySearch(shortcutSearch.value.replace(/\s*\+\s*/g, '+'));
@@ -47,7 +46,6 @@ export function setupSettings({ icon, refreshFolders, prepareStats }) {
     }
   });
   byId('shortcut-editor').addEventListener('close', () => { if (!input.value) filterKeys(); });
-  const slot = byId('settings-stats');
   const links = new Map();
   let active = 'general';
   for (const [id, symbol] of Object.entries(fieldIcons)) {
@@ -79,19 +77,6 @@ export function setupSettings({ icon, refreshFolders, prepareStats }) {
     nav.append(group);
   }
 
-  // Reuse the live stats controls and listeners, including the standalone toolbar entry.
-  function embedStats(show) {
-    if (show === slot.contains(stats)) return;
-    if (show) {
-      slot.append(stats);
-      stats.open = true;
-      prepareStats();
-    } else {
-      stats.open = false;
-      document.body.insertBefore(stats, dialog);
-    }
-  }
-
   function display(target) {
     const query = input.value.trim();
     const matches = createLibrarySearch(query.replace(/\s*\+\s*/g, '+'));
@@ -113,14 +98,12 @@ export function setupSettings({ icon, refreshFolders, prepareStats }) {
         for (const row of section.querySelectorAll('.shortcut-row')) row.hidden = !whole && !matches(row.textContent.replace(/\s*\+\s*/g, '+'));
       }
       const found = whole || (page === 'keys' ? section.querySelector('.shortcut-row:not([hidden])')
-        : section === byId('listening-settings') ? matches(stats.querySelector('.stats-pages').textContent)
         : matches(section.textContent));
       section.hidden = query ? !found : page !== active;
       if (!section.hidden) count++;
       links.get(section).setAttribute('aria-current', section === target ? 'location' : 'false');
     }
     byId('settings-no-results').hidden = count > 0;
-    embedStats(!byId('listening-settings').hidden);
     if (!byId('folder-settings').hidden && !byId('library-storage-summary').textContent) void refreshFolders();
     scroll.scrollTop = target ? target.offsetTop - scroll.clientTop : 0;
     if (!query) animatePage(scroll);
@@ -131,11 +114,43 @@ export function setupSettings({ icon, refreshFolders, prepareStats }) {
     active = page;
     display(section);
   }
+  const viewKey = 'player.settingsView';
+  let view;
+  try { view = JSON.parse(localStorage.getItem(viewKey)); } catch {}
+  function remember() {
+    const section = nav.querySelector('[aria-current="location"]')?.getAttribute('aria-controls');
+    const position = { page: active, section, top: scroll.scrollTop, navTop: nav.scrollTop };
+    // Keep search text in memory only.
+    view = { ...position, query: input.value, keys: shortcutSearch.value };
+    if (input.value || shortcutSearch.value) position.top = 0;
+    try { localStorage.setItem(viewKey, JSON.stringify(position)); } catch {}
+  }
+  dialog.addEventListener('beforetoggle', event => {
+    if (event.newState === 'closed') remember();
+  });
+  window.addEventListener('pagehide', () => { if (dialog.open) remember(); });
+  byId('settings-home').onclick = () => {
+    select('general');
+    nav.scrollTop = 0;
+  };
   function open(sectionId) {
     const section = sectionId && byId(sectionId);
     if (!dialog.open) dialog.showModal();
-    select(section?.dataset.page || 'general', section);
-    if (section) links.get(section)?.focus({ preventScroll: true });
+    if (section) {
+      select(section.dataset.page, section);
+      links.get(section)?.focus({ preventScroll: true });
+      return;
+    }
+    if (!view || !Object.hasOwn(pages, view.page)) return select('general');
+    active = view.page;
+    input.value = view.query || '';
+    display(sections.find(item => item.id === view.section && item.dataset.page === active));
+    if (active === 'keys' && view.keys && !input.value) {
+      shortcutSearch.value = view.keys;
+      filterKeys();
+    }
+    scroll.scrollTop = view.top || 0;
+    nav.scrollTop = view.navTop || 0;
   }
   dialog.addEventListener('keydown', event => {
     if (event.code !== 'KeyF' || !event.ctrlKey || event.altKey || event.shiftKey) return;
@@ -155,7 +170,6 @@ export function setupSettings({ icon, refreshFolders, prepareStats }) {
   byId('open-settings').addEventListener('click', () => open());
   dialog.addEventListener('close', () => {
     if (dialog.open) return;
-    embedStats(false);
     input.value = '';
     byId('library-storage-summary').replaceChildren();
   });
