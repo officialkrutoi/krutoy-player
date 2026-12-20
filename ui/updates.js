@@ -76,3 +76,87 @@ export function setupUpdateCheck(native, saveBeforeExit) {
   });
   void check();
 }
+
+// Key by the exact public version so a development build never shows or consumes a notice.
+const releaseNotes = new Map([
+  ['0.10.10', [
+    ['queue', 'Очередь и циклы', [
+      ['Альбом или плейлист следующим', 'Зажми Alt и нажми на трек в альбоме или плейлисте. Вся подборка встанет в начало очереди, а текущий трек доиграет.'],
+      ['Быстрый цикл', 'Зажми Ctrl и дважды нажми на трек, альбом или плейлист, чтобы добавить его в цикл. Если выделено несколько треков, дважды нажми на один из них.'],
+      ['Повтор по выбору', 'Выдели треки и выбери «Добавить в цикл». Можно повторять и всю очередь, в том числе в комнате с друзьями.'],
+      ['Новый порядок на каждом круге', 'При перемешивании треки каждый раз звучат в другой последовательности. После перезапуска плеер восстанавливает очередь и режим повтора.'],
+    ]],
+    ['undo', 'Undo и Redo', [
+      ['Ctrl+Z и Ctrl+Shift+Z', 'Отменяй и повторяй изменения в своей очереди, плейлистах, закреплениях и тегах. Плеер помнит до 50 действий за сеанс.'],
+      ['Корзина Windows', 'Файл можно отправить в корзину прямо из меню трека. Если удалил его по ошибке, нажми Ctrl+Z в том же сеансе.'],
+    ]],
+    ['text', 'Треки и плейлисты', [
+      ['Редактор трека', 'Исправь название и исполнителя, замени обложку и проверь результат перед сохранением.'],
+      ['Меньше неизвестных исполнителей', 'Если теги пустые, плеер ищет подсказки в имени файла и других записях медиатеки. Сами файлы при этом не меняются.'],
+      ['Быстрый доступ к плейлистам', 'Добавляй треки из нижней панели, очереди, истории и блока «Сейчас играет». В истории можно нажать на название трека или имя исполнителя.'],
+    ]],
+    ['coverGrid', 'Обложки и управление', [
+      ['Два вида «Сейчас играет»', 'Разверни обложку прямо в очереди или оставь компактную строку. В настройках внешнего вида можно включить разворачивание при наведении.'],
+    ]],
+    ['sliders', 'Настройки и поиск', [
+      ['Возвращайся к последней настройке', 'Окно запоминает раздел и прокрутку.'],
+      ['Поиск горячих клавиш', 'В разделе «Клавиши» ищи по действию или сочетанию.'],
+      ['Ctrl и Alt', 'В разделе «Клавиши → Очередь и циклы» можно поменять действия Ctrl и Alt местами или отключить любое из них.'],
+    ]],
+  ]],
+]);
+
+export function setupReleaseNotes(version, preferences, icon) {
+  const notes = releaseNotes.get(version);
+  if (!notes) return;
+  const dialog = document.createElement('dialog');
+  dialog.id = 'release-notes';
+  dialog.setAttribute('aria-labelledby', 'release-notes-title');
+  dialog.innerHTML = `
+    <form method="dialog">
+      <header class="settings-head">
+        <h2 id="release-notes-title">Что нового</h2>
+        <span>Крутой Player ${version}</span>
+        <button class="icon-button" aria-label="Закрыть">${icon('close')}</button>
+      </header>
+      <div class="release-body" tabindex="0" role="region" aria-label="Изменения в этой версии">
+        ${notes.map(([symbol, title, entries]) => `
+          <section>
+            <h3>${icon(symbol)}${title}</h3>
+            ${entries.map(([label, detail]) => `<p><strong>${label}.</strong> ${detail}</p>`).join('')}
+          </section>
+        `).join('')}
+      </div>
+      <footer><button class="shortcut-key" type="button" id="more-release-notes">Читать дальше ${icon('down')}</button><button class="accent-button" autofocus>Понятно</button></footer>
+    </form>`;
+  document.body.append(dialog);
+  const body = dialog.querySelector('.release-body');
+  const more = dialog.querySelector('#more-release-notes');
+  const updateMore = () => { more.hidden = body.scrollHeight - body.scrollTop <= body.clientHeight + 1; };
+  more.onclick = () => body.scrollBy({ top: Math.max(1, body.clientHeight - 36) });
+  body.addEventListener('scroll', updateMore);
+  new ResizeObserver(updateMore).observe(body);
+  const review = document.createElement('button');
+  review.type = 'button';
+  review.id = 'show-release-notes';
+  review.className = 'profile-folder';
+  review.innerHTML = icon('journal') + '<strong>Что нового в версии ' + version + '</strong>';
+  review.onclick = () => {
+    dialog.showModal();
+    body.scrollTop = 0;
+  };
+  document.querySelector('#profile-settings .settings-section-content').append(review);
+
+  const key = 'release-notes-seen-' + version + '-2';
+  if (preferences.getItem(key)) return;
+  function showWhenFree() {
+    const other = document.querySelector('dialog:modal');
+    if (other) {
+      other.addEventListener('close', showWhenFree, { once: true });
+      return;
+    }
+    dialog.showModal();
+    preferences.setItem(key, '1');
+  }
+  showWhenFree();
+}

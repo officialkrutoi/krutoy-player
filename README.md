@@ -1,8 +1,8 @@
 # Крутой Player
 
-[**Установщик Крутой Player 0.10.9 для Windows**](https://github.com/officialkrutoi/krutoy-player/releases/download/v0.10.9/Krutoy-Player-0.10.9-win-x64-setup.exe) · [**Portable для Windows**](https://github.com/officialkrutoi/krutoy-player/releases/download/v0.10.9/Krutoy-Player-0.10.9-win-x64-portable.zip)
+[**Установщик Крутой Player 0.10.10 для Windows**](https://github.com/officialkrutoi/krutoy-player/releases/download/v0.10.10/Krutoy-Player-0.10.10-win-x64-setup.exe) · [**Portable для Windows**](https://github.com/officialkrutoi/krutoy-player/releases/download/v0.10.10/Krutoy-Player-0.10.10-win-x64-portable.zip)
 
-Для установки запусти установщик. Для portable распакуй папку целиком и запусти `Крутой Player-0.10.9.exe`. Начиная с 0.10.9 плеер проверяет обновления при запуске. Кнопка «Обновить до …» скачивает пакет установленной или portable-версии, проверяет его контрольную сумму и перезапускает плеер.
+Для установки запусти установщик. Для portable распакуй папку целиком и запусти `Крутой Player-0.10.10.exe`. Начиная с 0.10.9 плеер проверяет обновления при запуске. Кнопка «Обновить до …» скачивает пакет установленной или portable-версии, проверяет его контрольную сумму и перезапускает плеер.
 
 Первое окно локального музыкального плеера для Windows. Подключите папки кнопкой вверху или перетащите их в окно. Плеер запомнит пути и сохранит локальный индекс. При следующем запуске он перечитает теги новых и изменённых файлов. Кнопка обновления перечитывает все теги.
 

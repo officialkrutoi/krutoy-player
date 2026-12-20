@@ -25,7 +25,7 @@ import { waveformControl } from './waveform.js';
 import { setupPanels } from './panels.js';
 import { setupNormalization } from './normalization.js';
 import { setupShortcuts } from './shortcuts.js';
-import { displayPlayerVersion, setupUpdateCheck } from './updates.js';
+import { displayPlayerVersion, setupReleaseNotes, setupUpdateCheck } from './updates.js';
 
 const paths = {
   stats: '<path d="M4 20h16M7 17v-5m5 5V5m5 12V9"/>',
@@ -76,6 +76,8 @@ const paths = {
   volume: '<path d="M3 9h4l5-4v14l-5-4H3zm12 0a4 4 0 0 1 0 6m3-9a8 8 0 0 1 0 12"/>',
   muted: '<path d="M3 9h4l5-4v14l-5-4H3zm13 1 5 5m0-5-5 5"/>',
   playNext: '<path d="M3 6h18M3 12h10m-10 6h10m4-8 4 3-4 3Z"/>',
+  foldAll: '<path d="M5 12h14M8 3l4 4 4-4M8 21l4-4 4 4"/>',
+  unfoldAll: '<path d="M5 12h14M8 7l4-4 4 4M8 17l4 4 4-4"/>',
   expand: '<path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/>',
   collapse: '<path d="M4 9h5V4m11 5h-5V4M4 15h5v5m11-5h-5v5"/>',
   video: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3Z"/>',
@@ -652,7 +654,8 @@ function albumButton(className, album, staysMounted = false, fromArtist = null) 
   control.dataset.selectionKey = 'album:' + album.id;
   control.dataset.selected = String(selection.has(control.dataset.selectionKey));
   const pinKey = staysMounted ? libraryLayoutKey('pins-first') : browsePinKey();
-  const displayPin = pinOrderEnabled(pinKey) && albumIsPinned(album);
+  const pinned = albumIsPinned(album);
+  const displayPin = pinOrderEnabled(pinKey) && pinned;
   control.dataset.pinned = String(displayPin);
   function pickedAlbums() {
     if (!selection.has(control.dataset.selectionKey) || !selectionScope?.contains(control)) return [album];
@@ -662,7 +665,7 @@ function albumButton(className, album, staysMounted = false, fromArtist = null) 
   }
   queueDragSource(control, () => pickedAlbums().flatMap(albumVisibleTracks),
     () => pickedAlbums().flatMap(item => orderedCollection(albumVisibleTracks(item), 'albums')));
-  if (displayPin) {
+  if (displayPin || (staysMounted && pinned)) {
     const badge = node('span', 'album-pin-badge');
     badge.title = 'Закреплённый альбом';
     badge.innerHTML = icon('pin');
@@ -1336,16 +1339,51 @@ function fileActions(items) {
   return actions;
 }
 
+const gestureDefaults = { ctrl: 'loop', alt: 'prepend' };
+const gestures = { ...gestureDefaults, ...JSON.parse(preferences.getItem('queue-click-actions') || '{}') };
+const gestureFields = { ctrl: byId('gesture-ctrl'), alt: byId('gesture-alt') };
+function updateGestureIcon(field) {
+  const symbol = { loop: 'repeat', prepend: 'queue', none: 'keyboard' }[field.value];
+  field.parentElement.querySelector('svg')?.remove();
+  field.parentElement.insertAdjacentHTML('afterbegin', icon(symbol));
+}
+function saveGestures(next) {
+  Object.assign(gestures, next);
+  for (const [key, field] of Object.entries(gestureFields)) {
+    field.value = gestures[key];
+    updateGestureIcon(field);
+  }
+  preferences.setItem('queue-click-actions', JSON.stringify(gestures));
+}
+for (const [key, field] of Object.entries(gestureFields)) {
+  field.add(new Option('Добавить в цикл · двойной клик', 'loop'));
+  field.add(new Option('В начало очереди · один клик', 'prepend'));
+  field.add(new Option('Без действия с очередью', 'none'));
+  field.value = gestures[key];
+  updateGestureIcon(field);
+  field.onchange = () => {
+    const other = key === 'ctrl' ? 'alt' : 'ctrl';
+    const swap = field.value !== 'none' && field.value === gestures[other];
+    saveGestures({ [key]: field.value, [other]: swap ? gestures[key] : gestures[other] });
+  };
+}
+byId('gesture-reset').onclick = () => saveGestures(gestureDefaults);
+
+function queueGesture(event) {
+  if (event.ctrlKey === event.altKey || event.shiftKey || event.metaKey || event.button !== 0) return;
+  return gestures[event.ctrlKey ? 'ctrl' : 'alt'];
+}
+
 // Snapshot before the first Ctrl click toggles individual selection.
 function bindLoopGesture(control, snapshot) {
   let run;
   control.addEventListener('click', event => {
-    if (!event.ctrlKey || event.shiftKey || event.altKey || !event.detail
+    if (queueGesture(event) !== 'loop' || !event.detail
       || event.target.closest('.track-actions, .queue-row-actions, .icon-button')) return;
     if (event.detail === 1) {
       run = snapshot();
-      if (control.matches('.library-album, .queue-row[data-selection-key], [data-room-queue-id]')) return;
-      if (control.dataset.selectionKey) {
+      if (event.ctrlKey && control.matches('.library-album, .queue-row[data-selection-key], [data-room-queue-id]')) return;
+      if (event.ctrlKey && control.dataset.selectionKey) {
         const scope = control.parentElement;
         selectItem(event, scope, control.dataset.selectionKey, [...scope.querySelectorAll('[data-selection-key]')].map(item => item.dataset.selectionKey));
       }
@@ -1355,7 +1393,7 @@ function bindLoopGesture(control, snapshot) {
     if (event.detail === 2) (run || snapshot())?.();
   }, true);
   control.addEventListener('dblclick', event => {
-    if (event.ctrlKey) { event.preventDefault(); event.stopImmediatePropagation(); }
+    if (queueGesture(event) === 'loop') { event.preventDefault(); event.stopImmediatePropagation(); }
   }, true);
 }
 
@@ -1380,7 +1418,7 @@ async function prependCollection(tracks) {
 
 function bindPrependGesture(control, getCollection) {
   function handle(event) {
-    if (!event.altKey || event.ctrlKey || event.shiftKey || event.metaKey || event.button !== 0
+    if (queueGesture(event) !== 'prepend'
       || event.target.closest('.track-actions, .queue-row-actions')) return;
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -1812,6 +1850,7 @@ function renderLibrary() {
         } else if (!event.detail) openPlaylist(playlist.id);
       });
       entry.dataset.playlist = playlist.id;
+      entry.dataset.pinned = String(Boolean(playlist.pinned && pinsFirst));
       entry.dataset.selectionKey = key;
       entry.dataset.selected = String(selection.has(key));
       entry.setAttribute('aria-current', String(playlist.id === playlistId));
@@ -1828,7 +1867,7 @@ function renderLibrary() {
       const labels = node('span', 'list-text');
       labels.append(node('strong', '', playlist.name), node('small', '', artist));
       entry.append(playlistArtwork(playlist, cover), labels);
-      if (playlist.pinned && pinsFirst) {
+      if (playlist.pinned) {
         const badge = node('span', 'album-pin-badge');
         badge.innerHTML = icon('pin');
         badge.title = 'Закреплённый плейлист';
@@ -5273,10 +5312,15 @@ function setupLibraryLayout() {
       if (preferences.getItem(key) === null) preferences.setItem(key, value);
     }
   }
+  let pinFlashTimer;
   byId('library-show-pins').addEventListener('click', () => {
     const key = libraryLayoutKey('pins-first');
     preferences.setItem(key, String(!pinOrderEnabled(key)));
     renderLibrary();
+    const list = byId('library-list');
+    clearTimeout(pinFlashTimer);
+    list.setAttribute('data-flash-pins', '');
+    pinFlashTimer = setTimeout(() => list.removeAttribute('data-flash-pins'), 1250);
   });
   byId('browse-show-pins').addEventListener('click', () => {
     const key = browsePinKey();
@@ -7233,6 +7277,7 @@ window.addEventListener('beforeunload', () => {
   persistPages();
 });
 setupUpdateCheck(native, saveBeforeExit);
+appVersion.then(version => setupReleaseNotes(version, preferences, icon));
 
 renderFolders();
 setupLibraryLayout();

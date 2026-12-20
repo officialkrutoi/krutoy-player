@@ -53,13 +53,13 @@
 .settings-group button[aria-pressed=true] svg, .settings-group button[aria-current=location] { color: var(--accent); }
 .settings-main { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; }
 .settings-main > .settings-head { padding: 26px var(--gutter) 21px; border-bottom: 1px solid var(--line); }
-#settings-heading { font-size: 26px; letter-spacing: -.04em; }
+#settings-heading { margin-right: auto; font-size: 26px; letter-spacing: -.04em; }
 #settings-close { border: 1px solid var(--line); border-radius: 50%; }
 #settings-scroll { position: relative; overflow: auto; padding: 0 var(--gutter) 45px; scrollbar-gutter: stable; }
-#settings-dialog .settings-section { margin: 0 auto; padding-top: 26px; border: 0; max-width: var(--page-width); }
+#settings-dialog .settings-section { margin: 0 auto; padding-top: 12px; border: 0; max-width: var(--page-width); }
 .settings-section > h3 { display: flex; gap: 10px; align-items: center; font-size: 16px; font-weight: 720; letter-spacing: -.02em; }
 .settings-section > h3 svg { color: var(--accent); }
-.settings-section > .settings-section-content {
+.settings-fold-body > .settings-section-content {
   font-size: 13px; margin-top: 13px; background: var(--surface);
   border: 1px solid var(--line); border-radius: 14px; padding: 6px 19px;
   gap: 0; grid-template-columns: minmax(0, 1fr);
@@ -100,7 +100,7 @@
   #settings-dialog[open] { grid-template-columns: 196px minmax(0, 1fr); --gutter: 16px; }
   .settings-sidebar { padding: 18px 10px 0; gap: 12px; }
   .settings-group button:not([data-settings-page]) { padding-left: 13px; }
-  .settings-section > .settings-section-content { padding-inline: 12px; }
+  .settings-fold-body > .settings-section-content { padding-inline: 12px; }
   .settings-section .settings-section-content > label:not(.settings-toggle), #theme-custom label { flex-wrap: wrap; }
   #settings-dialog .settings-section label:not(.search) :is(input:not([type=checkbox],[type=color]), select) { width: 100%; }
   .settings-main > .settings-head { padding-block: 15px; }
@@ -127,3 +127,22 @@
 #settings-dialog .brand-icon { border-radius: 8px; }
 #settings-dialog .settings-section-content .settings-toggle input { flex-shrink: 0; }
 #settings-dialog .settings-section-content .settings-toggle:hover svg { color: var(--accent); }
+
+.settings-fold-body, .settings-submenu { overflow: clip; display: flow-root; }
+.settings-submenu button { width: 100%; }
+.settings-section h3 button {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 8px;
+  font: inherit; letter-spacing: inherit; text-align: left; border-radius: 9px;
+}
+.settings-section h3 button:hover { background: var(--surface); }
+.settings-section h3 button:focus-visible { outline-offset: -2px; }
+#settings-dialog button[aria-expanded] > svg:last-child {
+  margin-left: auto; width: 16px; height: 16px; color: var(--muted);
+}
+#settings-dialog button[aria-expanded=true] > svg:last-child { transform: rotate(180deg); }
+:root[data-motion=on] #settings-dialog button[aria-expanded] > svg:last-child { transition: transform 235ms var(--settle); }
+.settings-fold-body > .settings-section-content { margin: 3px 0 6px; }
+#gesture-settings .settings-actions { padding: 0 0 8px 20px; }
+@media (max-width: 580px) {
+  #settings-dialog [data-settings-page] svg:last-child { display: none; }
+}
