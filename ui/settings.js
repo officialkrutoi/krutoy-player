@@ -1,3 +1,4 @@
+import { preferences } from './profile-storage.js';
 import { createLibrarySearch } from './search.js';
 import { animatePage } from './motion.js';
 
@@ -186,14 +187,15 @@ export function setupSettings({ icon, refreshFolders }) {
   }
   const viewKey = 'player.settingsView';
   let view;
-  try { view = JSON.parse(localStorage.getItem(viewKey)); } catch {}
+  try { view = JSON.parse(preferences.getItem(viewKey) ?? localStorage.getItem(viewKey)); } catch {}
+  if (view && preferences.getItem(viewKey) == null) preferences.setItem(viewKey, JSON.stringify(view));
   function remember() {
     const section = nav.querySelector('[aria-current="location"]')?.getAttribute('aria-controls');
     const position = { page: active, section, expanded: [...expanded], openGroups: [...groups.keys()].filter(id => !groups.get(id).submenu.inert), top: scroll.scrollTop, navTop: nav.scrollTop };
     // Keep search text in memory only.
     view = { ...position, query: input.value, keys: shortcutSearch.value };
     if (input.value || shortcutSearch.value) position.top = 0;
-    try { localStorage.setItem(viewKey, JSON.stringify(position)); } catch {}
+    try { preferences.setItem(viewKey, JSON.stringify(position)); } catch {}
   }
   dialog.addEventListener('beforetoggle', event => {
     if (event.newState === 'closed') remember();

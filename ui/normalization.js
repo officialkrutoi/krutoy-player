@@ -127,6 +127,14 @@ export function setupNormalization(elements, toggle, status, presetPicker, effec
 
   return {
     activate,
+    level() {
+      if (!meters || context.state !== 'running') return null;
+      const { outputMeter, buffer } = meters;
+      outputMeter.getFloatTimeDomainData(buffer);
+      let squares = 0;
+      for (const value of buffer) squares += value * value;
+      return Math.min(1, Math.sqrt(squares / buffer.length) * 4);
+    },
     measurePreset() {
       if (!meters || context.state !== 'running' || !currentPreset().enabled) return null;
       const { inputMeter, outputMeter, buffer } = meters;

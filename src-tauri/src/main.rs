@@ -2,6 +2,7 @@
 
 mod audio_session;
 mod database;
+mod personal_art;
 mod desktop_features;
 mod discord_presence;
 mod discord_voice;
@@ -9,6 +10,7 @@ mod media;
 mod library_files;
 mod taskbar;
 mod updater;
+mod visualizer;
 mod waveform;
 
 use lofty::{
@@ -414,6 +416,10 @@ fn scan(app: &AppHandle, roots: Vec<String>, force: bool, request: u32) -> Libra
                         && !modified.is_zero()
                         && entry.modified == modified
                         && entry.size == size
+                        && entry.track.cover.as_ref().is_none_or(|cover| {
+                            let image = Path::new(cover);
+                            image.parent() != cache.as_deref() || image.is_file()
+                        })
                 });
             let needs_write = cached.is_none();
             let mut entry = cached.unwrap_or_else(|| IndexedTrack {
@@ -500,10 +506,14 @@ fn filter_folders(paths: Vec<String>) -> Vec<String> {
 }
 
 #[tauri::command]
-fn set_fullscreen(window: tauri::WebviewWindow, fullscreen: bool) -> Result<(), String> {
-    window
-        .set_fullscreen(fullscreen)
-        .map_err(|error| error.to_string())
+async fn set_fullscreen(window: tauri::WebviewWindow, fullscreen: bool) -> Result<(), String> {
+    let _trace = visualizer::trace::span(if fullscreen {"set_fullscreen.true"} else {"set_fullscreen.false"});
+    if fullscreen {window.show().map_err(|e|e.to_string())?;}
+    window.set_fullscreen(fullscreen).map_err(|error| error.to_string())?;
+    if fullscreen && window.hwnd().map(|h|unsafe{!windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(h).as_bool()}).unwrap_or(false) {
+        window.show().map_err(|e|e.to_string())?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -592,10 +602,18 @@ fn display_player_version(version: &str) -> String {
     }
 }
 
+#[cfg(all(windows, target_env = "gnu"))]
+mod webview2_loader;
+
 fn main() {
+    #[cfg(all(windows, target_env = "gnu"))]
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--verify-webview-runtime") {
+        std::process::exit(if webview2_loader::verify() { 0 } else { 1 });
+    }
     if updater::finish_from_command_line() { return; }
     room_link::forward_launch_invite();
     let Some(_instance) = single_instance() else { return; };
+    let context = tauri::generate_context!();
     tauri::Builder::default()
         .setup(|app| {
             room_link::register();
@@ -610,7 +628,7 @@ fn main() {
             }
             desktop_features::install_tray(&handle, &app_title)?;
             let config = &app.config().app.windows[0];
-            tauri::WebviewWindowBuilder::from_config(app, config)?
+            let main = tauri::WebviewWindowBuilder::from_config(app, config)?
                 .title(app_title.clone())
                 .on_new_window(move |url, features| {
                     use tauri::webview::NewWindowResponse;
@@ -642,6 +660,8 @@ fn main() {
                     .unwrap_or(NewWindowResponse::Deny)
                 })
                 .build()?;
+            visualizer::trace::init(&main);
+            desktop_features::install_reopen_listener(&main)?;
             Ok(())
         })
         .manage(waveform::WaveformJobs::default())
@@ -649,10 +669,34 @@ fn main() {
         .manage(desktop_features::TrayPreferences::default())
         .manage(desktop_features::DockVisibility::default())
         .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if matches!(event, tauri::WindowEvent::Resized(_)) {
+                    let _trace = visualizer::trace::frequent("window.resized");
+                    // Restoring without a focus transition must also wake the scene.
+                    use std::sync::atomic::{AtomicBool, Ordering};
+                    static MINIMIZED: AtomicBool = AtomicBool::new(false);
+                    let minimized = window.hwnd().map(|h|unsafe{windows::Win32::UI::WindowsAndMessaging::IsIconic(h).as_bool()}).unwrap_or(false);
+                    if MINIMIZED.swap(minimized, Ordering::Relaxed) != minimized {
+                        if minimized { visualizer::suspend(); }
+                        let state = if minimized { "suspend" } else { "resume" };
+                        let _ = window.emit_to("main", "scene-status", state);
+                    }
+                }
+                if let tauri::WindowEvent::Focused(focused) = event {
+                    let _trace = visualizer::trace::span(if *focused {"window.focus.true"} else {"window.focus.false"});
+                    // A child WebView2 or a native picker may take focus without hiding the window.
+                    // GetForegroundWindow is also unreliable on inactive Win32 desktops. Suspend
+                    // from actual minimize/hide events, not from focus loss alone.
+                    if *focused && window.hwnd().map(|h|unsafe{windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(h).as_bool()&&!windows::Win32::UI::WindowsAndMessaging::IsIconic(h).as_bool()}).unwrap_or(false) {
+                        let _ = window.emit_to("main", "scene-status", "resume");
+                    }
+                }
+            }
             if let ("main", tauri::WindowEvent::DragDrop(drop)) = (window.label(), event) {
                 media::external_drop(window, drop);
             }
             if let ("main", tauri::WindowEvent::CloseRequested { api, .. }) = (window.label(), event) {
+                let _trace = visualizer::trace::span("window.close_requested");
                 api.prevent_close();
                 if !window.state::<desktop_features::TrayPreferences>().close_to_tray() {
                     desktop_features::request_quit(window.app_handle());
@@ -663,7 +707,9 @@ fn main() {
                         let _ = detached.hide();
                     }
                 }
-                let _ = window.hide();
+                visualizer::suspend();
+                let _ = window.emit_to("main", "scene-status", "suspend");
+                { let _trace=visualizer::trace::span("window.hide_to_tray"); let _ = window.hide(); }
                 return;
             }
             if let (Some(panel), tauri::WindowEvent::CloseRequested { api, .. }) =
@@ -680,11 +726,19 @@ fn main() {
                 }
             }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                visualizer::destroy();
                 desktop_features::exit_player(window.app_handle());
             }
         })
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
+            visualizer::import_scene,
+            visualizer::trace::visual_trace,
+            visualizer::scene_artwork,
+            visualizer::open_scene,
+            visualizer::position_scene,
+            visualizer::scene_signal,
+            visualizer::close_scene,
             reveal_track,
             open_library_folder,
             updater::check_player_update,
@@ -728,6 +782,12 @@ fn main() {
             desktop_features::hide_track_popup,
             desktop_features::popup_transport,
             desktop_features::popup_volume,
+            personal_art::personal_art_dir,
+            personal_art::store_personal_art,
+            database::backup::list_profile_backups,
+            database::backup::create_profile_backup,
+            database::backup::schedule_profile_restore,
+            database::backup::cancel_profile_restore,
             database::read_player_profile,
             database::import_player_preferences,
             database::save_player_preferences,
@@ -756,7 +816,7 @@ fn main() {
             waveform::track_waveform,
             waveform::recap_accents
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("could not launch Крутой Player");
 }
 
@@ -776,7 +836,7 @@ fn single_instance() -> Option<PlayerInstance> {
         Win32::{
             Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
             System::Threading::CreateMutexW,
-            UI::WindowsAndMessaging::{FindWindowW, SW_RESTORE, SetForegroundWindow, ShowWindow},
+            UI::WindowsAndMessaging::FindWindowW,
         },
     };
     unsafe {
@@ -785,8 +845,8 @@ fn single_instance() -> Option<PlayerInstance> {
         let version = display_player_version(env!("CARGO_PKG_VERSION"));
         let title: Vec<u16> = format!("Крутой Player {version}\0").encode_utf16().collect();
         if let Ok(window) = FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) {
-            let _ = ShowWindow(window, SW_RESTORE);
-            let _ = SetForegroundWindow(window);
+            use windows::Win32::{Foundation::{WPARAM, LPARAM}, UI::WindowsAndMessaging::PostMessageW};
+            let _ = PostMessageW(Some(window), desktop_features::reopen_message(), WPARAM(0), LPARAM(0));
         }
         None
     }

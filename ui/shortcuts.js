@@ -40,10 +40,11 @@ export function setupShortcuts(actions, navigateRecap, icon) {
   const editor = byId('shortcut-editor');
   const record = byId('shortcut-record');
   const status = byId('shortcut-status');
-  const key = action => bindings[action.id] ?? action.default ?? '';
+  const key = action => typeof bindings[action.id] === 'string' ? bindings[action.id] : action.default ?? '';
   let bindings;
   try {
-    bindings = JSON.parse(preferences.getItem(storageKey)) || {};
+    const saved = JSON.parse(preferences.getItem(storageKey));
+    bindings = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
   } catch {
     bindings = {};
   }
@@ -240,6 +241,24 @@ export function setupShortcuts(actions, navigateRecap, icon) {
     event.preventDefault();
     if (!event.repeat || action.repeat) runShortcut(action);
   }, true);
+
+  // Physical input from the native sibling uses the same live bindings as
+  // the main panel. Scene content cannot choose an action or supply a command.
+  const sceneCodes = [null, null, 'Space', 'Mouse 3', 'Mouse 4', 'Mouse 5',
+    'ArrowLeft', 'ArrowRight', 'KeyR', 'KeyS', 'KeyF', 'KeyE', 'KeyH', 'KeyM'];
+  const sceneActions = new Set(['play', 'previous', 'next', 'backward', 'forward', 'repeat',
+    'shuffle', 'queue', 'history', 'mute', 'page-back', 'page-forward', 'fullscreen-library']);
+  window.__TAURI__?.event?.listen('scene-input', ({ payload }) => {
+    if (!document.body.classList.contains('scene-active') || document.hidden || blocksShortcuts()) return;
+    if (!Number.isInteger(payload) || payload < 0 || payload > 255) return;
+    const code = sceneCodes[payload & 15];
+    if (!code) return;
+    const binding = fromEvent({
+      ctrlKey: payload & 16, altKey: payload & 32, shiftKey: payload & 64, metaKey: payload & 128,
+    }, code);
+    const action = actions.find(item => key(item) === binding);
+    if (action && sceneActions.has(action.id)) runShortcut(action);
+  }).catch(console.warn);
 
   function mouseAction(event) {
     const binding = fromEvent(event, 'Mouse ' + (event.button === 1 ? 3 : event.button + 1));

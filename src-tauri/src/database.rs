@@ -1,3 +1,4 @@
+pub mod backup;
 pub mod journal;
 pub mod recap;
 
@@ -8,7 +9,7 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 
 use crate::IndexedTrack;
 
-type DbResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub(crate) type DbResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const SCHEMA_VERSION: i64 = 1;
 const PREFERENCES: &str = "webview-preferences";
 const LIBRARY: &str = "library-index-v4";
@@ -40,7 +41,7 @@ fn open(path: &Path) -> DbResult<Connection> {
     Ok(db)
 }
 
-fn with_database<T>(
+pub(crate) fn with_database<T>(
     app: &AppHandle,
     operation: impl FnOnce(&mut Connection) -> DbResult<T>,
 ) -> Result<T, String> {
@@ -52,10 +53,49 @@ fn with_database<T>(
             .app_data_dir()
             .map_err(|error| error.to_string())?;
         fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
-        *connection =
-            Some(open(&directory.join("player.sqlite3")).map_err(|error| error.to_string())?);
+        let path=directory.join("player.sqlite3");
+        let was_present=path.exists();
+        let mut database = open(&path).map_err(|error| error.to_string())?;
+        database.execute_batch("CREATE TABLE IF NOT EXISTS dev_scene(name TEXT PRIMARY KEY,body BLOB NOT NULL) STRICT").map_err(|e|e.to_string())?;
+        migrate_legacy_scene(&mut database, &directory).map_err(|e|e.to_string())?;
+        if let Err(error)=backup::initialize(&mut database,&directory,&app.config().identifier,was_present) {
+            // Profile access remains usable if disk space or an old broken scene prevents a snapshot.
+            database.execute("INSERT OR REPLACE INTO settings VALUES ('profile-backup-status',?1)", [format!("Не удалось создать защитный снимок: {error}")]).map_err(|e|e.to_string())?;
+        }
+        *connection = Some(database);
     }
     operation(connection.as_mut().expect("SQLite connection")).map_err(|error| error.to_string())
+}
+
+const LEGACY_SCENE: &str = "dev-scene-sqlite-v1";
+const LEGACY_SCENE_WARNING: &str = "scene-legacy-migration-warning";
+
+/// Upgrade the previous standalone scene database without ever changing it.
+fn migrate_legacy_scene(db: &mut Connection, directory: &Path) -> DbResult<()> {
+    if migrated(db, LEGACY_SCENE)? { return Ok(()); }
+    let has_scene: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM dev_scene)", [], |r| r.get(0))?;
+    let legacy = directory.join("visual-scene.sqlite");
+    let package = if !has_scene && legacy.exists() {
+        match crate::visualizer::package::Package::load(&legacy) {
+            Ok(package) => Some(package),
+            Err(_) => {
+                db.execute("INSERT OR REPLACE INTO settings VALUES (?1,?2)", (LEGACY_SCENE_WARNING, "Не удалось перенести старую 3D-сцену. Исходная копия сохранена; при необходимости импортируй её заново."))?;
+                // No migration marker: retry next time if the legacy snapshot is recovered.
+                return Ok(());
+            }
+        }
+    } else { None };
+    migrate(db, LEGACY_SCENE, |tx| {
+        if let Some(package) = package { package.write_scene(tx)?; }
+        tx.execute("DELETE FROM settings WHERE key=?1", [LEGACY_SCENE_WARNING])?;
+        Ok(())
+    })
+}
+
+pub(crate) fn mark_scene_saved(db: &Connection) -> DbResult<()> {
+    db.execute("INSERT OR IGNORE INTO migrations VALUES (?1)", [LEGACY_SCENE])?;
+    db.execute("DELETE FROM settings WHERE key=?1", [LEGACY_SCENE_WARNING])?;
+    Ok(())
 }
 
 async fn background<T: Send + 'static>(

@@ -1,5 +1,7 @@
 import { setupSettings } from './settings.js';
 import { EditHistory } from './edit-history.js';
+import { personalEdits } from './personal-edits.js';
+import { setupVisualizer } from './visualizer.js';
 import { flushPreferences, preferences } from './profile-storage.js';
 import { albumDuplicateCandidates, markAlbumDuplicates, mergeReleases, normalizedAlbumTitle, planCoverAlbums, sameAudio } from './album-identity.js';
 import { artistKey, inferMissingArtists, resolveArtistCredits, splitCredit, stripArtistAnnotations } from './artist-credits.js';
@@ -20,7 +22,8 @@ import { estimateTrackMood, trackStyles } from './music-style.js';
 import { buildRecap, createRecapComparisons, createRecapJournal, firstRecapYear, recapTrackKey, selectPlaybackTracks } from './recap-data.js';
 import { playbackCover, recapPlaylistYear } from './recap-cover.js';
 import { setupYearlyRecap } from './recap.js';
-import { createLibrarySearch } from './search.js';
+import { readSearchHistory, rememberResult, resolveResult } from './search-history.js';
+import { createLibrarySearch, searchDocument, loadAliases, parseAliases } from './search.js';
 import { waveformControl } from './waveform.js';
 import { setupPanels } from './panels.js';
 import { setupNormalization } from './normalization.js';
@@ -143,8 +146,13 @@ const repeatModes = ['off', 'all', 'one'];
 const savedRepeat = preferences.getItem('repeat');
 const queue = new PlaybackQueue(preferences.getItem('shuffle') === 'true', repeatModes.includes(savedRepeat) ? savedRepeat : 'off');
 
-let roots = JSON.parse(preferences.getItem('folders') || '[]');
-const folderKinds = JSON.parse(preferences.getItem('folder-kinds') || '{}');
+// A broken optional preference must not prevent the rest of the profile loading.
+// Leave its stored value untouched until the user explicitly edits the folders.
+const savedRoots = readJsonPreference('folders');
+const validRoots = Array.isArray(savedRoots) && savedRoots.every(path => typeof path === 'string' && path.trim());
+let roots = validRoots ? savedRoots : [];
+const savedKinds = readJsonPreference('folder-kinds');
+const folderKinds = savedKinds && typeof savedKinds === 'object' && !Array.isArray(savedKinds) ? savedKinds : {};
 const videoCategories = { amv: 'AMV', edit: 'Эдиты' };
 let categoryTracks = { amv: [], edit: [] };
 const combineVideoTabs = byId('browse-combine-videos');
@@ -164,6 +172,12 @@ let albumBackArtist = null;
 const trackOrder = savedSort('trackOrder') || 'title';
 let allTracks = [];
 let translations = new Map();
+const aliasKey = 'search-aliases-v1';
+const searchAliases = loadAliases(preferences.getItem(aliasKey));
+let searchDocuments = new WeakMap();
+let searchTimer;
+let composingSearch = false;
+let compositionCommit;
 let translationJob = Promise.resolve();
 let order = savedSort('albumOrder') || 'title';
 const pinnedArtists = new Set(JSON.parse(preferences.getItem('pinned-artists') || '[]'));
@@ -461,7 +475,7 @@ function organize(tracks, resolved) {
     const legacyArtist = normalize(albumCredit) === normalize(track.primaryArtist) ? track.primaryArtist
       : firstCredit(albumCredit) || track.primaryArtist;
     const folder = track.path.replace(/[\\/][^\\/]+$/, '');
-    const manual = manualAlbums.get(track.path) === track.album;
+    const manual = track.personalAlbum || manualAlbums.get(track.path) === track.album;
     const collection = !manual && (track.albumFromFolder
       || (normalize(track.album) === 'waila (likes)' && normalize(folder.split(/[\\/]/).at(-1)) === 'waila (likes)'));
     const directory = manual ? undefined : directoryReleases.get(track.path);
@@ -579,8 +593,146 @@ function artistsFor(track) {
   return track.resolvedArtists || (track.primaryArtist ? [{ id: normalize(track.primaryArtist), title: track.primaryArtist }] : []);
 }
 
-function artistSearchNames(track) {
-  return artistsFor(track).flatMap(artist => [artist.title, ...(artist.aliases || [])]);
+function artistAliases(artist) {
+  return searchAliases.get('artist:' + artist.id) || [];
+}
+
+function artistDocument(artist) {
+  if (!searchDocuments.has(artist)) {
+    searchDocuments.set(artist, searchDocument([artist.title], artist.aliases, artistAliases(artist), translations));
+  }
+  return searchDocuments.get(artist);
+}
+
+function albumDocument(album) {
+  if (!searchDocuments.has(album)) {
+    const id = artistKey(album.artist || '');
+    const names = searchAliases.get('artist:' + (artistGroupAliases.get(id) || id));
+    searchDocuments.set(album, searchDocument([album.title, album.artist], [], names, translations));
+  }
+  return searchDocuments.get(album);
+}
+
+function trackDocument(track, full = true) {
+  if (full && searchDocuments.has(track)) return searchDocuments.get(track);
+  const artists = artistsFor(track);
+  const fields = [track.title, ...artists.map(artist => artist.title), track.album];
+  // Avoid materialising an empty style object for every untagged track on
+  // the first search. Local overrides and waveform estimates still count.
+  if (full && (track.genre || track.mood || (annotations.size && annotations.has(normalize(track.path)))
+      || (moodEstimates.size && moodEstimates.has(folderKey(track.path))))) {
+    fields.push(...trackTags(track), trackMood(track));
+  }
+  const local = searchAliases.size
+    ? [...(searchAliases.get('track:' + track.path) || []), ...artists.flatMap(artistAliases)] : [];
+  const doc = searchDocument(fields, artists.flatMap(artist => artist.aliases || []), local, translations);
+  if (full) searchDocuments.set(track, doc);
+  return doc;
+}
+
+const personalKey = 'personal-edits-v1';
+const artDirectory = native ? await native.core.invoke('personal_art_dir').catch(() => null) : null;
+const personal = personalEdits(preferences.getItem(personalKey), artDirectory);
+
+function personalAction(kind, item) {
+  const label = { track: 'Обложка и подписи трека', artist: 'Аватар исполнителя', album: 'Обложка альбома' }[kind];
+  return [label, () => {
+    const old = personal.get(kind, item);
+    const text = {};
+    let replacement, cleared = false;
+    const fields = fileDialog(label, 'Только для этого профиля. Файлы музыки останутся без изменений.', 'Сохранить', async () => {
+      const next = cleared ? {} : { ...old };
+      for (const [name, field] of Object.entries(text)) {
+        if (field.value === field.defaultValue) continue;
+        if (field.value.trim()) next[name] = field.value.trim();
+        else delete next[name];
+      }
+      if (replacement) {
+        if (!artDirectory) throw Error('Хранилище обложек недоступно.');
+        if (replacement.size > 12 * 1024 * 1024) throw Error('Выбери изображение до 12 МБ.');
+        const bitmap = await createImageBitmap(replacement).catch(() => null);
+        if (!bitmap) throw Error('Не удалось открыть изображение.');
+        bitmap.close();
+        const bytes = new Uint8Array(await replacement.arrayBuffer());
+        next.image = await native.core.invoke('store_personal_art', bytes);
+      }
+      personal.set(kind, item, next);
+      preferences.setItem(personalKey, personal.serialize());
+      if (!await flushPreferences()) {
+        personal.set(kind, item, old);
+        preferences.setItem(personalKey, personal.serialize());
+        throw Error('Не удалось записать профиль. Попробуй ещё раз.');
+      }
+      if (kind === 'track') await refreshEditedTrack(item.path);
+      else if (kind === 'album') await scan();
+      else { renderLibrary(); renderMain(); }
+      notify(Object.keys(next).length ? 'Сохранено в профиле' : 'Возвращены исходные данные');
+    });
+    fields.classList.add('personal-fields');
+    const picker = node('input');
+    picker.type = 'file';
+    picker.accept = 'image/jpeg,image/png';
+    picker.hidden = true;
+    const preview = button('personal-picker', '', () => picker.click());
+    const render = path => {
+      const art = artwork(path, item.title, kind === 'artist' ? 'artist-avatar' : '');
+      preview.replaceChildren(art, node('span', '', 'Выбрать JPG или PNG'));
+      return art;
+    };
+    render(personal.image(kind, item) || item.cover);
+    let url;
+    fields.closest('dialog').addEventListener('close', () => { if (url) URL.revokeObjectURL(url); }, { once: true });
+    picker.onchange = () => {
+      if (!picker.files[0]) return;
+      replacement = picker.files[0];
+      if (url) URL.revokeObjectURL(url);
+      url = URL.createObjectURL(replacement);
+      preview.firstElementChild.replaceWith(artwork(null, item.title, kind === 'artist' ? 'artist-avatar' : '', 'div', false, url));
+    };
+    fields.append(preview, picker);
+    if (kind === 'track') {
+      for (const [name, caption] of [['title', 'Название'], ['artist', 'Исполнитель'], ['album', 'Альбом']]) {
+        const field = text[name] = node('input');
+        field.maxLength = 500;
+        field.defaultValue = old?.[name] || item[name] || '';
+        field.name = name;
+        const line = node('label', '', caption);
+        line.append(field);
+        fields.append(line);
+      }
+    }
+    const reset = button('shortcut-key', 'Сбросить ручные правки', () => {
+      cleared = true;
+      replacement = null;
+      picker.value = '';
+      render(null);
+      for (const field of Object.values(text)) { field.value = ''; field.placeholder = 'Из файла'; }
+    });
+    fields.append(reset);
+  }];
+}
+
+function aliasAction(kind, item) {
+  const key = kind + ':' + (kind === 'track' ? item.path : item.id);
+  return ['Имена для поиска', () => {
+    const input = node('textarea', 'search-aliases');
+    input.rows = 4;
+    input.maxLength = 2048;
+    input.setAttribute('aria-label', 'Варианты написания');
+    input.value = (searchAliases.get(key) || []).join('\n');
+    const fields = fileDialog('Имена для поиска · ' + item.title,
+      'По одному варианту на строку. Хранятся только в плеере. Очисти поле, чтобы удалить варианты.',
+      'Сохранить', () => {
+        const names = parseAliases(input.value);
+        if (names.length) searchAliases.set(key, names);
+        else searchAliases.delete(key);
+        preferences.setItem(aliasKey, JSON.stringify([...searchAliases]));
+        searchDocuments = new WeakMap();
+        renderMain();
+      });
+    fields.append(input);
+    input.focus();
+  }];
 }
 
 function labelFor(track) {
@@ -630,6 +782,11 @@ function albumPinAction(group) {
 }
 
 function albumButton(className, album, staysMounted = false, fromArtist = null) {
+  const fromSearch = !staysMounted && Boolean(search.value.trim());
+  const openResult = () => {
+    if (fromSearch) rememberEntity('album', album);
+    openAlbum(album.id, fromArtist);
+  };
   const control = button(className, '', event => {
     clearTimeout(albumClick);
     if (staysMounted && (event.ctrlKey || event.shiftKey)) {
@@ -642,13 +799,13 @@ function albumButton(className, album, staysMounted = false, fromArtist = null) 
       refreshSelection();
     } else if (!staysMounted) clearCentralSelection();
     if (event.detail === 2) {
-      openAlbum(album.id, fromArtist);
+      openResult();
       playSelection(albumVisibleTracks(album));
       return;
     }
     if (event.detail > 2) return;
-    if ((staysMounted && document.body.dataset.albumFullscreen !== 'library' && !trackOpen) || event.detail === 0) openAlbum(album.id, fromArtist);
-    else albumClick = setTimeout(() => openAlbum(album.id, fromArtist), 500);
+    if ((staysMounted && document.body.dataset.albumFullscreen !== 'library' && !trackOpen) || event.detail === 0) openResult();
+    else albumClick = setTimeout(openResult, 500);
   });
   control.dataset.album = album.id;
   control.dataset.selectionKey = 'album:' + album.id;
@@ -674,6 +831,7 @@ function albumButton(className, album, staysMounted = false, fromArtist = null) 
   control.addEventListener('contextmenu', event => {
     const group = pickedAlbums();
     const actions = [albumPinAction(group), ...queueActions(group.flatMap(albumVisibleTracks), { resolved: true }), ...playlistActions(group.flatMap(item => item.tracks.map(track => track.path)))];
+    if (group.length === 1) actions.push(personalAction('album', album));
     actions.push(...fileActions(group.flatMap(albumVisibleTracks)));
     if (staysMounted) actions.push(['Выделить', () => selectItem({}, control.parentElement, control.dataset.selectionKey, [])]);
     openContext(event, control, actions);
@@ -879,7 +1037,8 @@ const contextIcons = new Map([
   ['Показать в проводнике', 'folder'],
   ['Изменить сведения', 'tag'], ['Переместить в корзину…', 'recycle'],
   ['Удалить из очереди', 'close'], ['Удалить из плейлиста', 'close'],
-  ['Удалить плейлист', 'close'], ['Переименовать', 'tag'],
+  ['Обложка и подписи трека', 'tag'], ['Аватар исполнителя', 'person'], ['Обложка альбома', 'disc'],
+  ['Имена для поиска', 'search'], ['Удалить плейлист', 'close'], ['Переименовать', 'tag'],
 ]);
 
 function openContext(event, control, actions) {
@@ -1172,6 +1331,8 @@ async function refreshEditedTrack(path) {
   if (!updated) return;
   const playing = active?.path === path;
   if (playing) {
+    if (!updated.personalCover) delete active.personalCover;
+    if (!updated.personalAlbum) delete active.personalAlbum;
     Object.assign(active, updated);
     if (!updated.clip) delete active.clip;
   }
@@ -1929,7 +2090,7 @@ function clipArtwork(track, name, extra = '', coverPath = track.cover) {
   const cover = artwork(coverPath, name || track.title || '', extra);
   if (track.roomCover) showClipFrame(cover, track.roomCover);
   const clip = track.clip || track;
-  if (clip.video && native && !track.roomCover && !track.roomUrl) {
+  if (clip.video && native && !track.roomCover && !track.roomUrl && !track.personalCover) {
     const cached = clipFrames.get(clip.path);
     if (cached) showClipFrame(cover, cached);
     else {
@@ -2030,7 +2191,7 @@ function orderedCollection(tracks, category) {
   return sortTracks(tracks, savedSort(key) || 'original', pinOrderEnabled(browsePinKey(category)));
 }
 
-function trackList(tracks, { getCollection, pageSize = 150, moreLabel = 'Показать ещё', autoLoad = false } = {}) {
+function trackList(tracks, { fromSearch = false, getCollection, pageSize = 150, moreLabel = 'Показать ещё', autoLoad = false } = {}) {
   const list = node('div', 'track-list');
   const pinsFirst = pinOrderEnabled(browsePinKey());
   const columns = trackColumns.get(tracks);
@@ -2064,6 +2225,7 @@ function trackList(tracks, { getCollection, pageSize = 150, moreLabel = 'Пок�
       const paths = picked.map(item => item.path);
       const actions = [...queueActions(picked, { resolved: true }), ...playlistActions(paths)];
       if (!track.roomUrl) {
+        if (picked.length === 1) actions.push(aliasAction('track', track), personalAction('track', track));
         actions.push(trackPinAction(paths), explorerAction(track), ...fileActions(picked));
         const list = view === 'playlists' && !search.value && playlists.find(p => p.id === playlistId);
         if (list) actions.push(['Убрать из плейлиста', () => fileDialog('Убрать из «' + list.name + '»?', 'Выбрано треков — ' + paths.length + '. Файлы останутся на диске.', 'Убрать', () => {
@@ -2075,11 +2237,17 @@ function trackList(tracks, { getCollection, pageSize = 150, moreLabel = 'Пок�
       }
       openContext(event, item, actions);
     });
+    const openLocation = () => {
+      if (!fromSearch) return openTrackLocation(track);
+      rememberEntity('track', track);
+      revealSearchTrack(track);
+    };
     const playRow = () => {
+      if (fromSearch && native && !listeningRoom?.isGuest()) rememberEntity('track', track);
       if (active?.path !== track.path) startQueue(track, tracks);
       else if (media.paused) togglePlayback();
     };
-    const row = node('div', 'track-row' + (active?.path === track.path ? ' active' : ''));
+    const row = node('div', 'track-row');
     row.addEventListener('dblclick', event => {
       if (!event.target.closest('button') && isTrackPlayClick(event)) playRow();
     });
@@ -2091,15 +2259,18 @@ function trackList(tracks, { getCollection, pageSize = 150, moreLabel = 'Пок�
       clearTimeout(openLocationTimer);
       if (event.ctrlKey || event.shiftKey || event.altKey) return;
       if (event.detail === 2) playRow();
-      else if (event.detail === 0) openTrackLocation(track);
+      else if (event.detail === 0) openLocation();
       else if (event.detail === 1) openLocationTimer = setTimeout(() => {
-        if (trackLink.isConnected) openTrackLocation(track);
+        if (trackLink.isConnected) openLocation();
       }, 500);
     });
     trackLink.append(node('strong', '', track.title));
     const credits = node('span', 'track-artist-links');
     for (const { id, title: name } of artistsFor(track)) {
-      const artistLink = button('text-link copy-name', '', () => openArtist(id));
+      const artistLink = button('text-link copy-name', '', () => {
+        if (fromSearch) rememberEntity('artist', { id, title: name });
+        openArtist(id);
+      });
       artistLink.append(node('small', '', name));
       credits.append(artistLink);
     }
@@ -2148,23 +2319,46 @@ function trackList(tracks, { getCollection, pageSize = 150, moreLabel = 'Пок�
       });
     return item;
   }
-  let rendered = 0;
+  let first = 0, rendered = 0;
   const more = button('more-button', moreLabel, appendBatch);
+  const earlier = button('more-button', 'Показать предыдущие', () => prependBatch());
   if (autoLoad) more.dataset.moreTracks = '';
+  function rowsBetween(start, end) {
+    const rows = document.createDocumentFragment();
+    for (let i = start; i < end; i++) rows.append(rowFor(tracks[i], i));
+    return rows;
+  }
+  function prependBatch() {
+    const start = Math.max(0, first - pageSize);
+    const anchor = earlier.nextElementSibling;
+    const top = anchor?.getBoundingClientRect().top;
+    earlier.after(rowsBetween(start, first));
+    first = start;
+    if (!first) earlier.remove();
+    if (top !== undefined && list.isConnected) panel.scrollTop += anchor.getBoundingClientRect().top - top;
+    if (list.isConnected) markCurrentRow();
+  }
   function appendBatch() {
     more.remove();
-    const batch = tracks.slice(rendered, rendered + pageSize);
-    const rows = document.createDocumentFragment();
-    batch.forEach((track, index) => rows.append(rowFor(track, rendered + index)));
-    rendered += batch.length;
-    list.append(rows);
+    const end = Math.min(rendered + pageSize, tracks.length);
+    list.append(rowsBetween(rendered, end));
+    rendered = end;
     if (rendered < tracks.length) {
       list.append(more);
       if (autoLoad) trackLoadObserver.observe(more);
     } else if (autoLoad) trackLoadObserver.unobserve(more);
+    if (list.isConnected) markCurrentRow();
   }
   list.addEventListener('reveal-track', event => {
     const index = tracks.findIndex(track => track.path === event.detail);
+    if (index < 0 || (index >= first && index < rendered)) return;
+    if (index < first - pageSize || index >= rendered + pageSize) {
+      // Jump directly to the target batch. Never build thousands of rows during navigation.
+      for (const child of [...list.children]) if (!child.classList.contains('track-columns-item')) child.remove();
+      first = rendered = Math.floor(index / pageSize) * pageSize;
+      if (first) list.append(earlier);
+    }
+    while (index < first) prependBatch();
     while (index >= rendered) appendBatch();
   });
   appendBatch();
@@ -2525,6 +2719,7 @@ void listeningJournal.savedMoods.then(saved => {
   if (!saved.length) return;
   for (const entry of saved) if (!moodEstimates.has(entry.path)) moodEstimates.set(entry.path, entry);
   styleCache = new WeakMap();
+  searchDocuments = new WeakMap();
 });
 
 function sortTracks(tracks, sort = trackOrder, pinsFirst = pinOrderEnabled(browsePinKey())) {
@@ -2748,8 +2943,10 @@ async function verifyLibraryDuplicates(snapshot) {
 }
 
 function rebuildMusicLibrary() {
+  searchDocuments = new WeakMap();
   const tracks = [...sourceMusicTracks, ...Object.values(categoryTracks).flat()];
   for (const track of tracks) {
+    personal.original(track);
     delete track.duplicateBestPath;
     delete track.albumTitleCopy;
     delete track.folderDuplicateBestPath;
@@ -2757,6 +2954,8 @@ function rebuildMusicLibrary() {
   const resolved = resolveArtistCredits(tracks);
   libraryArtistNames = new Set([...resolved.values()].flatMap(artists => artists.map(artist => artist.id)));
   albums = organize(sourceMusicTracks, resolved);
+  for (const album of albums) personal.artwork(album);
+  for (const track of tracks) personal.trackArt(track);
   albumsByTrack = new Map(albums.flatMap(album => album.tracks.map(track => [track.path, album])));
   allTracks = albums.flatMap(album => album.tracks);
   libraryTrackIndex = new Map([...allTracks, ...Object.values(categoryTracks).flat()].map(track => [track.path, track]));
@@ -2806,6 +3005,8 @@ function artistImageIndex(id, count) {
 }
 
 function artistAvatar(artist) {
+  const image = personal.image('artist', artist);
+  if (image) return artwork(image, artist.title, 'artist-avatar');
   const tracks = artist.tracks.filter(track => track.cover || track.video || track.clip);
   const track = tracks[artistImageIndex(artist.id, tracks.length)];
   return track ? clipArtwork(track, artist.title, 'artist-avatar') : artwork(null, artist.title, 'artist-avatar');
@@ -2910,7 +3111,7 @@ function sectionMatcher() {
 function filterSectionTracks(tracks) {
   if (!sectionQueries.get(localSearchKey())?.trim()) return tracks;
   const matches = sectionMatcher();
-  return tracks.filter(track => matches(track.title, ...artistSearchNames(track), track.album));
+  return tracks.filter(track => matches.rank(trackDocument(track, false)) !== Infinity);
 }
 
 function renderBrowse(hero, content, heading) {
@@ -2927,9 +3128,9 @@ function renderBrowse(hero, content, heading) {
       openContext(event, title, [artistPinAction([group.id], () => {
         if (!pinnedArtists.has(group.id)) return;
         const query = sectionQueries.get('artists') || '';
-        if (!createLibrarySearch(query, translations)(group.title, ...(group.aliases || []))) sectionQueries.delete('artists');
+        if (createLibrarySearch(query, translations).rank(artistDocument(group)) === Infinity) sectionQueries.delete('artists');
         notify('Закреплено: ' + group.title);
-      }), ...queueActions(group.tracks), ...fileActions(group.tracks)]);
+      }), aliasAction('artist', group), personalAction('artist', group), ...queueActions(group.tracks), ...fileActions(group.tracks)]);
     });
   }
   hero.append(title);
@@ -3049,6 +3250,7 @@ function searchArtistResults(artists) {
     const key = keys[index];
     const card = button('group-card', '', () => {
       clearCentralSelection();
+      rememberEntity('artist', artist);
       openArtist(artist.id);
     });
     bindTrackLoop(card, () => selectionScope === grid && selection.has(key)
@@ -3057,11 +3259,16 @@ function searchArtistResults(artists) {
     card.dataset.selectionKey = key;
     card.dataset.selected = String(selection.has(key));
     card.setAttribute('aria-label', artist.title);
+    card.title = artist.title;
     card.append(artistAvatar(artist), node('strong', '', artist.title), artistPinBadge());
     card.addEventListener('contextmenu', event => {
       const ids = selectionScope === grid && selection.has(key)
         ? artists.filter((_, i) => selection.has(keys[i])).map(item => item.id) : [artist.id];
-      openContext(event, card, [artistPinAction(ids, updatePins), ...queueActions(artistQueue(artists.filter(item => ids.includes(item.id)))), ...fileActions(artistQueue(artists.filter(item => ids.includes(item.id))))]);
+      const tracks = artistQueue(artists.filter(item => ids.includes(item.id)));
+      openContext(event, card, [
+        artistPinAction(ids, updatePins), ...(ids.length === 1 ? [aliasAction('artist', artist), personalAction('artist', artist)] : []),
+        ...queueActions(tracks), ...fileActions(tracks),
+      ]);
     });
     grid.append(card);
   });
@@ -3237,7 +3444,7 @@ function renderArtistCatalog(content, groups, heading) {
     copy.append(node('strong', '', group.title), node('small', '', 'Треков: ' + group.tracks.length));
     card.append(artistAvatar(group), copy, artistPinBadge());
     card.addEventListener('contextmenu', event => {
-      openContext(event, card, [artistPinAction([group.id], refreshSections), ...queueActions(group.tracks), ...fileActions(group.tracks)]);
+      openContext(event, card, [artistPinAction([group.id], refreshSections), aliasAction('artist', group), personalAction('artist', group), ...queueActions(group.tracks), ...fileActions(group.tracks)]);
     });
     cards.set(group.id, card);
     ranking.set(group.id, group.tracks.reduce((rank, track) => {
@@ -3266,7 +3473,7 @@ function renderArtistCatalog(content, groups, heading) {
     const split = !pinnedSection.hidden;
     const key = isPinned ? 'artists-pinned' : split ? 'artists-regular' : 'artists';
     const matches = createLibrarySearch(sectionQueries.get(key) || '', translations);
-    const filtered = items => items.filter(group => matches(group.title, ...(group.aliases || [])));
+    const filtered = items => items.filter(group => matches.rank(artistDocument(group)) !== Infinity);
     const sorted = isPinned
       ? (split ? sortGroups(filtered(pinned), order) : [])
       : sortGroups(filtered(split ? regular : groups), order);
@@ -3397,6 +3604,7 @@ function albumGrid(items, fromArtist = null, showReleaseType = false) {
     const card = albumButton('album-card', item, false, fromArtist);
     const caption = showReleaseType ? [item.year, releaseLabels[releaseMode(item)]].filter(Boolean).join(' · ')
       : item.artist || 'Неизвестный исполнитель';
+    if (search.value.trim()) card.title = item.title + ' · ' + caption;
     card.append(albumArtwork(item), node('strong', '', item.title), node('small', '', caption));
     grid.append(card);
   }
@@ -3489,8 +3697,34 @@ function updateCompactCollection() {
 }
 
 let browseVisualKey;
+// Highlight what is already mounted. Browsing and window focus must never seek the list.
+function markCurrentRow() {
+  const list = byId('browse-content');
+  const selector = active ? '.track-row[data-track="' + CSS.escape(active.path) + '"]' : null;
+  const matches = selector ? list.querySelectorAll(selector) : [];
+  const occurrence = matches.length > 1 && queue.current?.track.path === active?.path
+    ? queue.entries.slice(0, queue.position).filter(e => e.track.path === active.path).length : 0;
+  const row = matches[occurrence] || matches[0];
+  for (const old of list.querySelectorAll('.track-row.active')) {
+    if (old === row) continue;
+    old.classList.remove('active');
+    old.removeAttribute('aria-current');
+  }
+  if (!row) return;
+  row.classList.add('active');
+  row.setAttribute('aria-current', 'true');
+}
+
 let refreshCollectionBanner;
+function cancelSearchRender() {
+  if (searchTimer === undefined) return;
+  clearTimeout(searchTimer);
+  searchTimer = undefined;
+  byId('browse-content').inert = false;
+}
+
 function renderMain() {
+  cancelSearchRender();
   syncPinOrderButton('browse-show-pins', pinOrderEnabled(browsePinKey()));
   refreshCollectionBanner = undefined;
   collectionControls = [];
@@ -3509,7 +3743,7 @@ function renderMain() {
   const matchesQuery = createLibrarySearch(query, translations);
   const album = albums.find(item => item.id === selected || item.aliases?.includes(selected));
   const hero = node('section', album && !query ? 'hero album-hero' : 'hero');
-  const content = node('section', 'content');
+  const content = node('section', query ? 'content search-results' : 'content');
   const heading = node('div', 'content-head');
 
   if (view === 'playlists' && !query) {
@@ -3596,11 +3830,16 @@ function renderMain() {
       ? 'Альбомов: ' + albums.length + '  ·  Папок: ' + roots.length
       : 'Твоя музыка и клипы из локальных папок'));
     if (query) {
-      const artists = groupTracks().filter(artist => matchesQuery(artist.title, ...(artist.aliases || [])));
+      const artists = matchesQuery.ranked(groupTracks(), artistDocument);
       if (artists.length) content.append(searchArtistResults(artists));
     }
-    const albumMatcher = query ? matchesQuery : sectionMatcher();
-    const shown = sortedAlbums().filter(item => !collectionArtist(item) && albumMatcher(item.title, item.artist));
+    const available = sortedAlbums().filter(item => !collectionArtist(item));
+    let shown = available;
+    if (query) shown = matchesQuery.ranked(available, albumDocument);
+    else if (sectionQueries.get(localSearchKey())) {
+      const albumMatcher = sectionMatcher();
+      shown = available.filter(item => albumMatcher.rank(albumDocument(item)) !== Infinity);
+    }
     if (!query && view === 'albums') setCategoryBanner(hero, allTracks);
     if (albums.length) {
       const sort = sortPicker('Сортировка альбомов', albumOrders, order, setAlbumOrder);
@@ -3615,10 +3854,11 @@ function renderMain() {
       if (query) {
         const trackHeading = node('div', 'content-head search-tracks');
         trackHeading.append(node('h2', '', 'Треки'));
-        const matches = trackSorting(trackHeading, visibleLibraryTracks(allTracks).filter(track => matchesQuery(track.title, ...artistSearchNames(track), track.album, ...trackTags(track), trackMood(track))), 'searchTrackOrder', trackOrder);
+        const matches = matchesQuery.ranked(visibleLibraryTracks(allTracks), trackDocument,
+          found => trackSorting(trackHeading, found, 'searchTrackOrder', trackOrder));
         trackHeading.querySelector('h2').textContent = 'Треки · ' + matches.length;
         trackHeading.insertBefore(collectionPlay(matches, 'Воспроизвести найденные треки'), trackHeading.querySelector('.track-sort-picker'));
-        content.append(trackHeading, matches.length ? trackList(matches) : node('p', 'library-empty', 'Треки не найдены.'));
+        content.append(trackHeading, matches.length ? trackList(matches, { fromSearch: true }) : node('p', 'library-empty', 'Треки не найдены.'));
       }
     } else {
       const empty = node('div', 'empty-library');
@@ -3645,6 +3885,7 @@ function renderMain() {
   if (!hero.classList.contains('category-hero')) categoryArtwork = null;
   const visualKey = JSON.stringify([view, selected, selectedGroup, artistDiscography, playlistId, Boolean(query)]);
   if (browseVisualKey !== undefined && browseVisualKey !== visualKey) animatePage(browse);
+  markCurrentRow();
   browseVisualKey = visualKey;
   updateArtistBanner();
 }
@@ -3720,6 +3961,7 @@ function closeTrackPage(restoreFocus = false) {
   byId('browse-content').hidden = false;
   syncTrackLayout();
   panel.scrollTop = trackReturn.scroll;
+  markCurrentRow();
   updateCompactCollection();
   if (restoreFocus && trackReturn.trigger?.isConnected) trackReturn.trigger.focus({ preventScroll: true });
   trackReturn = undefined;
@@ -3755,6 +3997,7 @@ async function scan(force = false) {
     });
     const result = await native.core.invoke('scan_library', { roots, force, request });
     if (request !== revision) return;
+    for (const track of result.tracks) personal.metadata(track);
     inferMissingArtists(result.tracks);
     const grouped = { music: [], amv: [], edit: [] };
     const prefixes = roots.map(folderKey).sort((a, b) => b.length - a.length);
@@ -3771,7 +4014,7 @@ async function scan(force = false) {
     }
     setScanProgress(3, 'Собираю медиатеку', 'Треков ' + result.tracks.length);
     rebuildMusicLibrary();
-    restoreLastTrack();
+    restoreLastTrack(result.unavailable.length > 0);
     const snapshot = albums;
     void verifyLibraryDuplicates(snapshot).finally(() => {
       if (request !== revision) return;
@@ -3795,6 +4038,7 @@ async function scan(force = false) {
       panel.setAttribute('aria-busy', 'false');
       renderLibrary();
       renderMain();
+      if (!searchHistory.hidden) showSearchHistory();
       if (pendingPageScroll !== null) {
         panel.scrollTop = pendingPageScroll;
         pendingPageScroll = null;
@@ -3814,6 +4058,7 @@ function indexTranslations(request) {
     if (request !== revision || !titles.size) return;
     const result = await native.core.invoke('index_translations', { titles: [...titles] });
     if (request !== revision) return;
+    searchDocuments = new WeakMap();
     translations = new Map(Object.entries(result).map(([title, values]) => [
       title, values.map(value => value.normalize('NFKC').toLowerCase().trim().replace(/\s+/gu, ' ')),
     ]));
@@ -3939,24 +4184,29 @@ function replaceArt(id, track, previewUrl) {
   const next = artwork(null, track.album || track.title || '', id, previous.localName);
   next.id = id;
   next.hidden = previous.hidden;
+  const localDisc = Boolean(native && track && !(track.clip || track).video && !listeningRoom?.isGuest());
   if (id === 'mini-art') {
     next.type = 'button';
     next.setAttribute('aria-label', 'Открыть обложку');
-    next.disabled = !previewUrl;
+    next.disabled = !previewUrl && !localDisc;
   }
   if (previewUrl) {
     showClipFrame(next, previewUrl);
     next.classList.add('cover-zoom');
     next.title = 'Открыть обложку';
-    next.addEventListener('click', () => {
-      previewCoverUrl(previewUrl, track.title, clipCoverSource(track));
+    next.addEventListener('click', event => {
+      if (localDisc && active === track) { event.stopPropagation(); window.openPlayingCover?.(); }
+      else previewCoverUrl(previewUrl, track.title, clipCoverSource(track));
     });
     next.querySelector('img').addEventListener('error', () => {
       next.innerHTML = icon('disc');
       next.classList.remove('cover-zoom');
       next.removeAttribute('title');
-      if (id === 'mini-art') next.disabled = true;
+      if (id === 'mini-art') next.disabled = !localDisc;
     }, { once: true });
+  } else if (localDisc) {
+    next.classList.add('cover-zoom');next.title='Открыть обложку';
+    next.addEventListener('click',event=>{if(active===track){event.stopPropagation();window.openPlayingCover?.();}});
   }
   previous.replaceWith(next);
   if (track.path && !next.hidden) animateScale(next);
@@ -3967,7 +4217,7 @@ let playingFrameRequest;
 function trackArtworkUrl(track) {
   const source = track.clip || track;
   const cover = track.cover || source.cover;
-  return track.roomCover || (source.video && clipFrames.get(source.path)) || (cover ? mediaUrl(cover) : null);
+  return track.roomCover || (!track.personalCover && source.video && clipFrames.get(source.path)) || (cover ? mediaUrl(cover) : null);
 }
 
 function updatePlayingArtwork(track, source) {
@@ -3976,7 +4226,7 @@ function updatePlayingArtwork(track, source) {
   replaceArt('now-art', track, playingArtwork);
   replaceArt('mini-art', track, playingArtwork);
   setTrackAccent(playingArtwork);
-  if (!source.video || clipFrames.has(source.path)) return;
+  if (track.personalCover || !source.video || clipFrames.has(source.path)) return;
 
   const request = playingFrameRequest = new AbortController();
   video.addEventListener('loadeddata', () => {
@@ -4088,7 +4338,7 @@ function sectionTracks(category = view) {
   const pinsFirst = pinOrderEnabled(browsePinKey(category));
   if (category === 'albums') {
     const matches = sectionMatcher();
-    return sortedAlbums(order, pinsFirst).filter(album => matches(album.title, album.artist)).flatMap(albumVisibleTracks);
+    return sortedAlbums(order, pinsFirst).filter(album => matches.rank(albumDocument(album)) !== Infinity).flatMap(albumVisibleTracks);
   }
   const order = savedSort(browseTrackSortKey(category)) || (category === 'tracks' ? 'number-asc' : trackOrder);
   const filter = tracks => {
@@ -4098,7 +4348,7 @@ function sectionTracks(category = view) {
   if (category === 'tracks') return sortTracks(filter(visibleLibraryTracks(allTracks)), order, pinsFirst);
   if (category === 'clips') return sortTracks(filter(visibleLibraryTracks(allTracks.filter(track => track.video || track.clip))), order, pinsFirst);
   const matches = sectionMatcher();
-  const artists = groupTracks().filter(group => matches(group.title, ...(group.aliases || [])));
+  const artists = groupTracks().filter(group => matches.rank(artistDocument(group)) !== Infinity);
   return sortTracks(artistQueue(artists), order, pinsFirst);
 }
 
@@ -4328,16 +4578,16 @@ const lastTrackKey = 'player-last-track';
 let historyPending = false;
 let restoredPlayback = false;
 let lastTrackSave = 0;
-function readPlaybackState(key) {
+function readJsonPreference(key) {
   try { return JSON.parse(preferences.getItem(key)); } catch { return null; }
 }
-const savedHistory = readPlaybackState(trackHistoryKey);
+const savedHistory = readJsonPreference(trackHistoryKey);
 const trackHistory = Array.isArray(savedHistory)
   ? savedHistory.filter(entry => typeof entry?.title === 'string').slice(0, 51).map(entry => ({
     path: typeof entry.path === 'string' && !entry.path.startsWith('room:') ? entry.path : null,
     title: entry.title, artist: typeof entry.artist === 'string' ? entry.artist : '',
   })) : [];
-let lastTrackToRestore = readPlaybackState(lastTrackKey);
+let lastTrackToRestore = readJsonPreference(lastTrackKey);
 
 function saveLastTrack(position) {
   lastTrackSave = performance.now();
@@ -4349,24 +4599,33 @@ function saveLastTrack(position) {
   if (preferences.getItem(lastTrackKey) !== value) preferences.setItem(lastTrackKey, value);
 }
 
+let partialQueue;
 function saveQueueState() {
   if (listeningRoom?.isGuest() || !queue.current || active !== queue.current.track || active.roomUrl) return;
   const upcoming = queue.upcoming.filter(entry => !entry.track.roomUrl && !entry.track.roomTransfer)
     .map(entry => [entry.track.path, entry.manual]);
-  preferences.setItem('player-queue', JSON.stringify({ current: active.path, upcoming }));
+  const value = JSON.stringify({ current: active.path, upcoming });
+  // During an outage, closing the player must not commit a truncated queue.
+  // An actual queue edit or advancing to a different track supersedes it.
+  if (value === partialQueue) return;
+  partialQueue = undefined;
+  preferences.setItem('player-queue', value);
 }
 
-function restoreLastTrack() {
+function restoreLastTrack(unavailable) {
   const saved = lastTrackToRestore;
   if (active || listeningRoom?.isGuest() || typeof saved?.path !== 'string') return;
   const track = libraryTrackIndex.get(saved.path)
     || [...libraryTrackIndex.values()].find(item => folderKey(item.path) === folderKey(saved.path));
   if (!track) return;
   lastTrackToRestore = null;
-  const state = readPlaybackState('player-queue');
+  const state = readJsonPreference('player-queue');
   const upcoming = state?.current === saved.path && Array.isArray(state.upcoming)
     ? state.upcoming.filter(Array.isArray).map(([path, manual]) => [libraryTrackIndex.get(path), manual === true])
       .filter(([item]) => item) : [];
+  if (unavailable && state?.current === saved.path && upcoming.length < state.upcoming?.length) {
+    partialQueue = JSON.stringify({ current: track.path, upcoming: upcoming.map(([item, manual]) => [item.path, manual]) });
+  }
   playEntry(queue.restore(track, upcoming), { resume: false, position: Number.isFinite(saved.position) ? saved.position : 0 });
 }
 
@@ -4475,14 +4734,103 @@ async function saveBeforeExit() {
   if (volumeSaveTimer) saveVolume();
   rememberPagePosition();
   persistPages();
-  await Promise.all([listening.flush(), recapJournal.flush(), listeningJournal.flush(), flushPreferences()]);
+  const saved = await Promise.all([flushPreferences(), listening.flush(), recapJournal.flush(), listeningJournal.flush()]);
+  return saved.every(Boolean) && flushPreferences();
 }
 
+// Managed profile backups never replace live browser state. Restoration occurs on the next launch.
+const backupSection = byId('backup-settings');
+const backupSelect = byId('backup-select');
+const backupStatus = byId('backup-status');
+const backupKinds = { manual: 'Ручной', 'before-upgrade': 'Перед обновлением', 'before-restore': 'Перед восстановлением' };
+let backupInventory, backupBusy = false;
+function backupLabel(item) {
+  return new Date(item.createdMs).toLocaleString('ru-RU') + ' · ' + (backupKinds[item.kind] || item.kind)
+    + ' · ' + item.tracks + ' тр. · ' + Math.max(.1, Math.round(item.bytes / 104857.6) / 10) + ' МБ';
+}
+function backupControls() {
+  byId('backup-create').disabled = backupBusy || !native;
+  byId('backup-refresh').disabled = backupBusy || !native;
+  byId('backup-restore').disabled = backupBusy || !backupSelect.value || !!backupInventory?.pending;
+  byId('backup-cancel').hidden = !backupInventory?.pending;
+  byId('backup-cancel').disabled = backupBusy;
+  backupSelect.disabled = backupBusy;
+}
+async function refreshBackups() {
+  if (!native) return;
+  const previous = backupSelect.value;
+  backupInventory = await native.core.invoke('list_profile_backups');
+  backupSelect.replaceChildren(...backupInventory.backups.map(item => {
+    const option = node('option', '', backupLabel(item)); option.value = item.id; return option;
+  }));
+  if (backupInventory.backups.some(item => item.id === previous)) backupSelect.value = previous;
+  const status = [];
+  if (backupInventory.pending) {
+    const item = backupInventory.backups.find(item => item.id === backupInventory.pending);
+    status.push('Запланировано восстановление при следующем запуске: ' + (item ? backupLabel(item) : backupInventory.pending));
+  }
+  if (backupInventory.status) status.push(backupInventory.status);
+  if (backupInventory.unreadable) status.push('Недоступных или повреждённых снимков: ' + backupInventory.unreadable);
+  if (!status.length) status.push(backupInventory.backups.length ? 'Снимки хранятся на этом компьютере.' : 'Снимков пока нет.');
+  backupStatus.textContent = status.join(' · ');
+  backupControls();
+}
+async function backupOperation(action) {
+  if (backupBusy || !native) return;
+  backupBusy = true; backupControls();
+  try { await action(); await refreshBackups(); }
+  catch (error) { backupStatus.textContent = String(error); }
+  finally { backupBusy = false; backupControls(); }
+}
+if (backupSection && native) {
+  byId('backup-select').onchange = backupControls;
+  byId('backup-refresh').onclick = () => backupOperation(async () => {});
+  byId('backup-create').onclick = () => backupOperation(async () => {
+    if (!await saveBeforeExit()) throw Error('Не удалось записать текущие настройки. Снимок не создан.');
+    const saved = await native.core.invoke('create_profile_backup');
+    notify('Снимок профиля сохранён.');
+    await refreshBackups(); backupSelect.value = saved.id;
+  });
+  byId('backup-restore').onclick = () => {
+    const selected = backupInventory?.backups.find(item => item.id === backupSelect.value);
+    if (!selected || backupInventory.pending) return;
+    fileDialog('Восстановить этот снимок?', backupLabel(selected)
+      + '. Текущие настройки, история, обложки и 3D-сцена будут заменены при следующем запуске. Перед заменой плеер сохранит отдельный аварийный снимок. Файлы музыки не изменятся.',
+    'Запланировать восстановление', async () => {
+      await native.core.invoke('schedule_profile_restore', { id: selected.id });
+      await refreshBackups();
+      notify('Восстановление запланировано. Закрой и открой плеер, когда будет удобно.');
+    });
+  };
+  byId('backup-cancel').onclick = () => backupOperation(() => native.core.invoke('cancel_profile_restore'));
+  byId('settings-dialog').addEventListener('beforetoggle', event => {
+    if (event.newState === 'open') void backupOperation(async () => {});
+  });
+  // Surface startup restore/backup errors even when the Settings page isn't open.
+  setTimeout(() => {
+    void native.core.invoke('list_profile_backups').then(info => {
+      if (info.status?.startsWith('Не удалось')) notify(info.status);
+    }).catch(() => {});
+  }, 1400);
+  backupControls();
+} else if (backupSection) backupSection.hidden = true;
+
+let quittingPlayer = false;
 window.quitFromTray = async () => {
+  if (quittingPlayer) return false;
+  quittingPlayer = true;
   try {
-    await saveBeforeExit();
-  } finally {
+    if (await saveBeforeExit() === false) {
+      notify('Не удалось сохранить настройки. Плеер не закрыт; проверь хранилище и повтори выход.');
+      return false;
+    }
     await native.core.invoke('quit_player');
+    return true;
+  } catch (error) {
+    notify('Не удалось закрыть плеер: ' + String(error) + '. Повтори выход.');
+    return false;
+  } finally {
+    quittingPlayer = false;
   }
 };
 
@@ -4543,6 +4891,7 @@ function playEntry(entry, { resume = true, position = 0, previousInRoom = false 
   updatePlayingArtwork(track, source);
   byId('now-art').hidden = source.video;
   video.hidden = !source.video;
+  visual.refresh();
   if (navigator.mediaSession) {
     navigator.mediaSession.metadata = new MediaMetadata({
       title: track.title,
@@ -4596,7 +4945,7 @@ function playEntry(entry, { resume = true, position = 0, previousInRoom = false 
     if (started === media && active === track && error.name !== 'AbortError') void showMediaError();
   });
   void loadWaveform(localPath);
-  for (const row of panel.querySelectorAll('[data-track]')) row.classList.toggle('active', row.dataset.track === track.path);
+  markCurrentRow();
   updateTransport();
   updateTrackPage();
   renderQueue();
@@ -4655,6 +5004,7 @@ function rememberTrackMood(track, analysis) {
   const estimate = { path: key, fileDate: track.fileDate, pcmHash: analysis.pcmHash, mood };
   moodEstimates.set(key, estimate);
   styleCache.delete(track);
+  searchDocuments.delete(track);
   listeningJournal.setMood(estimate);
   if (byId('stats-dialog').open) void journalStats.refresh(true);
 }
@@ -4836,6 +5186,7 @@ function clearCurrentPlayback(next) {
   pausePlayback();
   pendingPlayback = undefined;
   active = null;
+  markCurrentRow();
   historyPending = false;
   if (roomNavigation) roomNavigation.played = null;
   lastTrackToRestore = null;
@@ -5016,6 +5367,7 @@ function paintQueue(content) {
   const layoutChanged = document.body.classList.contains('side-panel-open') !== queueOpen;
   document.body.classList.toggle('side-panel-open', queueOpen);
   if (layoutChanged && document.body.dataset.albumFullscreen) refreshPanels();
+  visual.refresh();
   byId('now-content').hidden = listeningRoom?.isGuest() || (queueOpen && !document.body.classList.contains('clip-fullscreen'));
   byId('track-queue').setAttribute('aria-pressed', String(queueOpen));
   syncTrackLayout();
@@ -6079,13 +6431,33 @@ function revealPlayingTrack() {
   if (active.roomUrl) return openQueueTrack(active, 'title');
   openTrackLocation(active, true);
   const path = active.path;
-  requestAnimationFrame(() => {
-    for (const list of panel.querySelectorAll('.track-list')) {
-      list.dispatchEvent(new CustomEvent('reveal-track', { detail: path }));
-    }
-    const row = panel.querySelector('[data-track="' + CSS.escape(path) + '"]');
-    row?.scrollIntoView({ block: 'center', behavior: motionEnabled() ? 'smooth' : 'instant' });
-  });
+  requestAnimationFrame(() => revealTrackRow(path));
+}
+
+function revealSearchTrack(track) {
+  const album = albumsByTrack.get(track.path);
+  if (!album) return notify('Трек больше не найден в медиатеке.');
+  const artist = collectionArtist(album);
+  const key = artist ? 'artist:' + artist.id : 'album:' + album.id;
+  const filter = sectionQueries.get(key);
+  if (filter && createLibrarySearch(filter, translations).rank(trackDocument(track, false)) === Infinity) {
+    sectionQueries.delete(key);
+  }
+  openAlbum(album.id);
+  const row = revealTrackRow(track.path);
+  if (!row) return notify('Трек скрыт в этом списке.');
+  row.querySelector('.track-name button')?.focus({ preventScroll: true });
+  row.classList.add('search-target');
+  row.addEventListener('focusout', () => row.classList.remove('search-target'), { once: true });
+}
+
+function revealTrackRow(path) {
+  for (const list of panel.querySelectorAll('.track-list')) {
+    list.dispatchEvent(new CustomEvent('reveal-track', { detail: path }));
+  }
+  const row = panel.querySelector('[data-track="' + CSS.escape(path) + '"]');
+  row?.scrollIntoView({ block: 'center', behavior: motionEnabled() ? 'smooth' : 'instant' });
+  return row;
 }
 byId('open-current-track').addEventListener('click', revealPlayingTrack);
 byId('now-title').addEventListener('click', revealPlayingTrack);
@@ -6389,6 +6761,7 @@ function isBelowPanelContent(target, { clientX, clientY }) {
 document.addEventListener('wheel', event => {
   if (!document.hasFocus() || event.deltaY === 0) return;
   const target = event.target instanceof Element ? event.target : document.body;
+  if (target.closest('#scene-toolbar, #scene-import, #scene-options')) return;
   if (target.closest('.transport-volume')) {
     if (target.matches('input[type=range]') || !target.closest('dialog')) wheelVolume(event);
     return;
@@ -6644,6 +7017,20 @@ byId('fullscreen-albums').addEventListener('click', () => toggleAlbumFullscreen(
 let clipControlsTimer;
 let clipPointerOrigin;
 let clipPointerPosition;
+const visual = setupVisualizer({
+  byId, native, preferences, notify,
+  open: () => setFullscreen(true, true),
+  back: () => setFullscreen(false),
+  available: () => !listeningRoom?.isGuest() && video.hidden,
+  metadata: () => ({ title: active?.title, artist: active && labelFor(active), image: playingArtwork }),
+  signal() {
+    const position = audio.currentTime || 0;
+    const playing = Boolean(active && !audio.paused && !audio.seeking && !audio.ended);
+    const i = audio.duration > 0 ? Math.floor(position / audio.duration * waveformPeaks.length) : -1;
+    const level = playing ? (normalization.level() ?? (waveformPeaks[i] || 0) / 255) : 0;
+    return { position, playing, level };
+  },
+});
 const clipStage = byId('media-stage');
 const fullControls = byId('full-controls');
 function revealClipControls() {
@@ -6670,6 +7057,9 @@ fullControls.addEventListener('pointerleave', revealClipControls);
 fullControls.addEventListener('focusout', revealClipControls);
 let clipClick;
 clipStage.addEventListener('click', event => {
+  // The cover handler may synchronously enter the 3D stage before this event
+  // bubbles. A scene open must never toggle transport or start audio.
+  if (visual.active) return;
   const fullscreen = document.body.classList.contains('clip-fullscreen');
   if (event.target !== video && !(fullscreen && event.target.closest('#now-art'))) return;
   revealClipControls();
@@ -6684,7 +7074,7 @@ clipStage.addEventListener('click', event => {
   togglePlayback();
 });
 
-async function setFullscreen(fullscreen) {
+async function setFullscreen(fullscreen, scene = false) {
   if (!native || fullscreenPending) return;
   fullscreenPending = true;
   clipFullscreenTarget = fullscreen;
@@ -6695,7 +7085,15 @@ async function setFullscreen(fullscreen) {
       byId('library-layout-toggle').setAttribute('aria-expanded', 'false');
       refreshPanels.returnPanel('now');
     }
-    await native.core.invoke('set_fullscreen', { fullscreen: fullscreen || Boolean(albumFullscreenOrigin) });
+    // The visualizer expands within the current Player client area. Never force
+    // an OS fullscreen transition when the user clicks 3D/cover, including snapped
+    // or half-screen windows. Existing video/album fullscreen retains its behavior.
+    const enteringVisual = fullscreen && scene;
+    const exitingVisual = !fullscreen && visual.active;
+    // Keep fullscreenPending set throughout scene teardown and native video entry.
+    // A second queue change must not exit fullscreen ahead of this transition.
+    if (visual.active && !enteringVisual) await visual.stop();
+    if (!enteringVisual && !exitingVisual) await native.core.invoke('set_fullscreen', { fullscreen: fullscreen || Boolean(albumFullscreenOrigin) });
     document.body.classList.toggle('clip-fullscreen', fullscreen);
     refreshPanels();
     byId('now-content').hidden = Boolean(listeningRoom?.isGuest()) || ((queueOpen || historyOpen) && !fullscreen);
@@ -6706,7 +7104,8 @@ async function setFullscreen(fullscreen) {
     clipPointerPosition = null;
     document.body.classList.remove('clip-controls-idle');
     if (fullscreen) {
-      revealClipControls();
+      if (scene) visual.start();
+      else revealClipControls();
       updateTransport();
     }
   } catch (error) {
@@ -6750,6 +7149,12 @@ async function syncPlaybackView() {
   while (fullscreenPending) {
     await new Promise(resolve => setTimeout(resolve, 20));
     if (revision !== playbackViewRevision) return;
+  }
+  if (visual.active) {
+    if (!(track.clip || track).video) { queueMicrotask(visual.refresh); return; }
+    if (coverViewer.open) coverViewer.close();
+    await setFullscreen(true);
+    return;
   }
   if ((track.clip || track).video) {
     if (coverViewer.open) coverViewer.close();
@@ -7024,35 +7429,78 @@ const searchBox = search.closest('.search-box');
 const searchHistory = byId('search-history');
 const searchHistoryKey = 'recent-searches';
 const visibleSearchHistory = 12;
-let recentSearches = [];
-try {
-  const saved = JSON.parse(preferences.getItem(searchHistoryKey));
-  if (Array.isArray(saved)) recentSearches = saved.filter(value => typeof value === 'string' && value.trim()).slice(0, 100);
-} catch {}
-let typedSearch = '';
+// Legacy builds may keep only text in recent-searches. Recover selected IDs from the companion key.
+const savedResultsKey = 'recent-search-entities-v1';
+let recentSearches = readSearchHistory(preferences.getItem(searchHistoryKey), preferences.getItem(savedResultsKey));
+const resultLabels = { track: 'Трек', album: 'Альбом', artist: 'Исполнитель' };
 
-function rememberSearch(value) {
-  const query = value.trim();
-  if (!query) return;
-  recentSearches = [query, ...recentSearches.filter(previous => normalize(previous) !== normalize(query))].slice(0, 100);
-  preferences.setItem(searchHistoryKey, JSON.stringify(recentSearches));
+function saveSearchHistory(next) {
+  recentSearches = next;
+  preferences.setItem(searchHistoryKey, JSON.stringify(next));
+  if (next.length) preferences.setItem(savedResultsKey, JSON.stringify(next));
+  else preferences.removeItem(savedResultsKey);
+}
+
+function searchEntry(kind, item) {
+  const detail = kind === 'track' ? [labelFor(item), item.album].filter(Boolean).join(' · ')
+    : kind === 'album' ? item.artist || '' : '';
+  return { kind, id: kind === 'track' ? item.path : item.id, title: item.title, detail };
+}
+
+function rememberEntity(kind, item) {
+  saveSearchHistory(rememberResult(recentSearches, searchEntry(kind, item)));
+}
+
+function findSearchResult(entry) {
+  // The global search lists music, not files reclassified as AMV or edits.
+  if (entry.kind === 'track' && !albumsByTrack.has(entry.id)) return;
+  return resolveResult(entry, { tracks: libraryTrackIndex, albums, artists: artistGroups, artistKey });
+}
+
+function repeatSearch(entry) {
+  searchHistory.hidden = true;
+  clearTimeout(albumClick);
+  const item = findSearchResult(entry);
+  if (!item) {
+    notify(scanning ? 'Дождись окончания сканирования.' : 'Результат больше не найден в медиатеке.');
+    return;
+  }
+  clearCentralSelection();
+  saveSearchHistory(rememberResult(recentSearches.filter(other => other !== entry), searchEntry(entry.kind, item)));
+  if (entry.kind === 'track') revealSearchTrack(item);
+  else if (entry.kind === 'artist') openArtist(item.id);
+  else openAlbum(item.id);
+}
+
+function historyArtwork(kind, item, title) {
+  // Resolve the current library object on open. History stores no image paths.
+  if (!item) return artwork(null, title, kind === 'artist' ? 'artist-avatar' : '');
+  if (kind === 'artist') return artistAvatar(item);
+  if (kind === 'album') return albumArtwork(item);
+  return clipArtwork(item, item.album || item.title);
 }
 
 function showSearchHistory() {
-  searchHistory.replaceChildren(...recentSearches.slice(0, visibleSearchHistory).map((query, index) => {
+  for (const art of searchHistory.querySelectorAll('.art')) {
+    clipFrameObserver.unobserve(art);
+    clipFrameQueue.delete(art);
+  }
+  searchHistory.replaceChildren(...recentSearches.slice(0, visibleSearchHistory).map((entry, index) => {
     const row = node('div', 'search-history-row');
-    const repeat = button('', query, () => {
-      search.value = query;
-      search.dispatchEvent(new Event('input', { bubbles: true }));
-      rememberSearch(query);
-      typedSearch = '';
-      search.focus();
-      searchHistory.hidden = true;
-    });
-    const remove = iconButton('close', 'Удалить запрос «' + query + '»', () => {
-      recentSearches = recentSearches.filter(value => value !== query);
-      preferences.setItem(searchHistoryKey, JSON.stringify(recentSearches));
-      if (normalize(typedSearch) === normalize(query)) typedSearch = '';
+    const item = findSearchResult(entry);
+    const current = item ? searchEntry(entry.kind, item) : entry;
+    const title = current.title;
+    const repeat = button('search-entity', '', () => repeatSearch(entry));
+    const state = item ? '' : scanning ? 'Сканирование…' : 'Недоступно';
+    const art = historyArtwork(entry.kind, item, title);
+    art.setAttribute('aria-hidden', 'true');
+    const labels = node('span', 'list-text');
+    const detail = [resultLabels[entry.kind], state, current.detail].filter(Boolean).join(' · ');
+    labels.append(node('strong', '', title), node('small', '', detail));
+    repeat.append(art, labels);
+    repeat.title = entry.kind === 'track' ? entry.id : title;
+    const remove = iconButton('close', 'Удалить из истории «' + title + '»', () => {
+      saveSearchHistory(recentSearches.filter(value => value !== entry));
       search.focus();
       showSearchHistory();
       const remaining = searchHistory.querySelectorAll('.search-history-remove');
@@ -7069,12 +7517,10 @@ search.addEventListener('focus', showSearchHistory);
 search.addEventListener('click', showSearchHistory);
 searchBox.addEventListener('focusout', event => {
   if (searchBox.contains(event.relatedTarget)) return;
-  rememberSearch(typedSearch);
-  typedSearch = '';
   searchHistory.hidden = true;
 });
 searchBox.addEventListener('keydown', event => {
-  if (event.isComposing) return;
+  if (event.isComposing || composingSearch) return;
   if (event.key === 'Escape' && !searchHistory.hidden) {
     event.preventDefault();
     event.stopPropagation();
@@ -7082,25 +7528,43 @@ searchBox.addEventListener('keydown', event => {
     searchHistory.hidden = true;
   } else if (event.target === search && event.key === 'Enter') {
     event.preventDefault();
-    rememberSearch(search.value);
-    typedSearch = '';
+    if (searchTimer !== undefined) renderMain();
     searchHistory.hidden = true;
   }
 });
 
-search.addEventListener('input', () => {
-  if (!search.value && typedSearch) {
-    rememberSearch(typedSearch);
-    if (document.activeElement === search) showSearchHistory();
-  }
-  typedSearch = search.value;
+search.addEventListener('compositionstart', () => {
+  composingSearch = true;
+  compositionCommit = undefined;
+  cancelSearchRender();
+});
+search.addEventListener('compositionend', () => {
+  composingSearch = false;
+  compositionCommit = search.value;
+  updateSearch();
+});
+search.addEventListener('input', event => {
+  if (composingSearch || event.isComposing) return;
+  const justCommitted = event.inputType === 'insertCompositionText' && compositionCommit === search.value;
+  compositionCommit = undefined;
+  if (!justCommitted) updateSearch(event);
+});
+
+function updateSearch(event) {
+  if (search.value) searchHistory.hidden = true;
+  else if (document.activeElement === search) showSearchHistory();
   rememberPagePosition();
   closeTrackPage();
   clearTimeout(albumClick);
-  renderMain();
   panel.scrollTop = 0;
   recordPage(true);
-});
+  const typing = event?.inputType?.startsWith('delete') || (event?.inputType === 'insertText' && event.data?.length === 1);
+  if (!typing || allTracks.length < 1000 || !search.value.trim()) return renderMain();
+  // Record the route immediately for Back, but never let a stale row be opened.
+  if (searchTimer === undefined) byId('browse-content').inert = true;
+  else clearTimeout(searchTimer);
+  searchTimer = setTimeout(renderMain, 16);
+}
 const clickControl = id => () => byId(id).click();
 function playPauseShortcut() {
   if (listeningRoom?.isGuest()) return listeningRoom.toggleSharedPlayback();
@@ -7194,6 +7658,7 @@ document.addEventListener('keydown', event => {
     byId('library-layout-toggle').focus();
     return;
   }
+  if (event.key === 'Escape' && document.querySelector('#scene-import[open], #scene-options[open]')) return;
   if (event.key === 'Escape' && document.body.classList.contains('clip-fullscreen')) {
     event.preventDefault();
     setFullscreen(false);
@@ -7280,6 +7745,9 @@ setupUpdateCheck(native, saveBeforeExit);
 appVersion.then(version => setupReleaseNotes(version, preferences, icon));
 
 renderFolders();
+if (!validRoots && preferences.getItem('folders') !== null) {
+  notify('Список папок повреждён. Плеер запущен без сканирования, сохранённый список не изменён.');
+}
 setupLibraryLayout();
 panel.style.setProperty('--album-grid-size', (Number(preferences.getItem('album-grid-size')) || 135) + 'px');
 restorePage(pageHistory[pageIndex]);
@@ -7540,12 +8008,14 @@ if (native) {
     }
     if (payload.status) notify(payload.status);
   }).catch(console.warn);
-  const checkRoomLink = async () => {
-    const invite = await native.core.invoke('take_room_link').catch(() => null);
-    if (invite) listeningRoom.handleDiscordEvent({ type: 'join', invite });
-  };
-  void checkRoomLink();
-  setInterval(checkRoomLink, 1000);
+  {
+    const checkRoomLink = async () => {
+      const invite = await native.core.invoke('take_room_link').catch(() => null);
+      if (invite) listeningRoom.handleDiscordEvent({ type: 'join', invite });
+    };
+    void checkRoomLink();
+    setInterval(checkRoomLink, 1000);
+  }
 }
 updateDiscordPresence = setupDiscordPresence(native, () => {
   const guest = listeningRoom.isGuest();
@@ -7573,7 +8043,13 @@ for (const element of [audio, video, roomMedia]) {
 }
 window.openPlayingCover = () => {
   if (listeningRoom.isGuest()) listeningRoom.openCurrentCover();
-  else if (active) previewCoverUrl(playingArtwork, active.title, clipCoverSource(active));
+  else if (active) {
+    if (native && !(active.clip || active).video) {
+      if (coverViewer.open) coverViewer.close();
+      const wasActive=visual.active;visual.chooseDisc();
+      if (!wasActive) void setFullscreen(true,true);
+    } else previewCoverUrl(playingArtwork, active.title, clipCoverSource(active));
+  }
 };
 preferences.removeItem('popup-room-status');
 setTrackAccent(null);

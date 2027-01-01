@@ -61,7 +61,9 @@ export function setupUpdateCheck(native, saveBeforeExit) {
       await invoke('prepare_player_update', { onProgress });
       onProgress.onmessage = () => {};
       show('Перезапускаю…');
-      try { await saveBeforeExit(); } catch (error) { console.warn(error); }
+      if (await saveBeforeExit() === false) {
+        throw Error('Не удалось сохранить настройки. Проверь хранилище и повтори обновление.');
+      }
       await invoke('apply_player_update');
       restarting = true;
     } catch (error) {
@@ -79,6 +81,16 @@ export function setupUpdateCheck(native, saveBeforeExit) {
 
 // Key by the exact public version so a development build never shows or consumes a notice.
 const releaseNotes = new Map([
+  ['0.10.11', [
+    ['library', 'Что нового в плеере', [
+      ['3D', 'Интерактивный 3D-диск, «Призма» и импорт своих 3D-сцен.'],
+      ['Профиль', 'Резервные снимки и восстановление профиля.'],
+      ['Персонализация', 'Свои обложки, аватары и названия треков.'],
+      ['Поиск', 'Умный поиск по раскладке и псевдонимам, история выбранных результатов.'],
+      ['Медиатека', 'Подсветка играющего трека без автоматической прокрутки.'],
+      ['Исправления', 'Улучшения интерфейса и сохранений.'],
+    ]],
+  ]],
   ['0.10.10', [
     ['queue', 'Очередь и циклы', [
       ['Альбом или плейлист следующим', 'Зажми Alt и нажми на трек в альбоме или плейлисте. Вся подборка встанет в начало очереди, а текущий трек доиграет.'],

@@ -1,6 +1,6 @@
 use serde::Serialize;
 use std::{fs, sync::atomic::{AtomicBool, Ordering}};
-use tauri::{AppHandle, Manager, PhysicalPosition, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow};
 
 pub struct TrayPreferences(AtomicBool);
 
@@ -64,7 +64,32 @@ pub fn set_dock_panels_hidden(window: WebviewWindow, hidden: bool) {
     }
 }
 
+// Raw ShowWindow on a hidden Tao window leaves its cached visibility false.
+// A duplicate launch must signal the live app to reveal via Tauri instead.
+pub fn reopen_message() -> u32 {
+    unsafe{windows::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW(windows::core::w!("KrutoyPlayer.Main.Reveal"))}
+}
+pub fn install_reopen_listener(main:&WebviewWindow)->tauri::Result<()> {
+    use windows::Win32::{Foundation::{HWND,LPARAM,LRESULT,WPARAM},UI::{Shell::{SetWindowSubclass,DefSubclassProc,RemoveWindowSubclass},WindowsAndMessaging::WM_NCDESTROY}};
+    unsafe extern "system" fn listener(hwnd:HWND,msg:u32,wp:WPARAM,lp:LPARAM,id:usize,data:usize)->LRESULT {
+        unsafe {
+            if msg==reopen_message() && data!=0 {
+                let window=(*(data as *const WebviewWindow)).clone();
+                // Leave this WndProc before calling back into the event loop.
+                std::thread::spawn(move||{let app=window.app_handle().clone();let _=window.run_on_main_thread(move||{let _=reveal_main(&app);});});
+                return LRESULT(0);
+            }
+            if msg==WM_NCDESTROY { let _=RemoveWindowSubclass(hwnd,Some(listener),id);if data!=0{drop(Box::from_raw(data as *mut WebviewWindow));} }
+            DefSubclassProc(hwnd,msg,wp,lp)
+        }
+    }
+    let hwnd=main.hwnd()?;let data=Box::into_raw(Box::new(main.clone()));
+    if !unsafe{SetWindowSubclass(hwnd,Some(listener),0x4b50,data as usize)}.as_bool(){unsafe{drop(Box::from_raw(data));}}
+    Ok(())
+}
+
 pub fn reveal_main(app: &AppHandle) -> tauri::Result<()> {
+    let _trace = crate::visualizer::trace::span("reveal_main");
     if let Some(main) = app.get_webview_window("main") {
         if !app.state::<DockVisibility>().0.load(Ordering::Relaxed) {
             for (label, panel) in app.webview_windows() {
@@ -75,6 +100,7 @@ pub fn reveal_main(app: &AppHandle) -> tauri::Result<()> {
         }
         main.show()?;
         main.unminimize()?;
+        let _ = main.emit_to("main", "scene-status", "resume");
         main.set_focus()?;
     }
     Ok(())

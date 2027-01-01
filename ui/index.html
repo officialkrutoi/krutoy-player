@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="./recap.css">
   <link rel="stylesheet" href="./listening-journal.css">
   <link rel="stylesheet" href="./settings.css">
+  <link rel="stylesheet" href="./visualizer.css">
   <script src="./disable-webview-menu.js" defer></script>
   <script type="module" src="./main.js"></script>
 </head>
@@ -21,7 +22,7 @@
     </div>
     <div class="search-box">
       <label class="search"><span data-icon="search"></span><input id="search" type="search" autocomplete="off" placeholder="Альбом, артист или трек" aria-label="Поиск в библиотеке"></label>
-      <div id="search-history" class="search-history" role="group" aria-label="Недавние запросы" hidden></div>
+      <div id="search-history" class="search-history" role="group" aria-label="Недавние запросы и результаты" hidden></div>
     </div>
     <div class="top-actions">
       <details id="room-presence" class="room-presence" hidden>
@@ -118,12 +119,25 @@
     </main>
     <div class="splitter" id="right-splitter" role="separator" aria-label="Ширина правой панели" aria-orientation="vertical" tabindex="0" title="Перетащи для изменения ширины. Двойной клик — сброс."></div>
     <aside class="panel now-panel">
-      <div class="panel-head"><h2 id="side-title">Сейчас играет</h2><button class="icon-button" id="queue-toggle" type="button" aria-label="Показать очередь" aria-pressed="false" title="Показать очередь" data-icon="queue"></button><button class="icon-button" type="button" id="close-queue" title="Закрыть очередь" aria-label="Закрыть очередь" data-icon="close" hidden></button></div>
+      <div class="panel-head"><h2 id="side-title">Сейчас играет</h2><button id="scene-open" type="button" hidden aria-label="Открыть полноэкранную 3D-сцену" title="Открыть полноэкранную 3D-сцену">3D</button><button class="icon-button" id="queue-toggle" type="button" aria-label="Показать очередь" aria-pressed="false" title="Показать очередь" data-icon="queue"></button><button class="icon-button" type="button" id="close-queue" title="Закрыть очередь" aria-label="Закрыть очередь" data-icon="close" hidden></button></div>
       <div class="now-content" id="now-content">
         <div id="media-stage" class="media-stage">
           <div class="now-art empty-art" id="now-art"><span data-icon="disc"></span></div>
           <video id="video" playsinline crossorigin="anonymous" preload="metadata" hidden></video>
           <audio id="audio" crossorigin="anonymous" preload="metadata"></audio>
+          <section id="scene-layer" hidden aria-label="Трёхмерная сцена">
+            <img id="scene-image" alt="" hidden>
+            <div id="scene-viewport" aria-live="polite"><span id="scene-state"></span></div>
+            <div id="scene-toolbar">
+              <button id="scene-back" type="button" title="Вернуться к обложке (Esc)"><span data-icon="back"></span>Обложка</button>
+              <div id="scene-track"><strong></strong><small></small></div>
+              <select id="scene-source" aria-label="Сцена"><option value="disc">Диск</option><option value="builtin">Призма</option><option value="imported" hidden>Моя сцена</option></select>
+              <button id="scene-load" type="button"><span data-icon="folder"></span>Импорт</button>
+              <button id="scene-reload" type="button" data-icon="refresh" aria-label="Перезапустить сцену" title="Перезапустить сцену"></button>
+              <button id="scene-config" type="button" data-icon="sliders" aria-label="Настроить сцену" title="Настроить сцену"></button>
+            </div>
+            <small id="scene-hint">Потяни, чтобы повернуть · Колесо меняет масштаб · Двойной щелчок сбрасывает ракурс</small>
+          </section>
           <div class="full-controls" id="full-controls" hidden>
             <div class="full-track-buttons">
               <button class="icon-button" id="full-previous" type="button" aria-label="Предыдущий трек" data-icon="previous" disabled></button>
@@ -221,6 +235,28 @@
       </div>
   <div id="status" role="status" class="status" hidden></div>
   <div id="album-context" class="album-context" hidden></div>
+  <dialog id="scene-import">
+    <form method="dialog">
+      <h2>Импорт сцены</h2>
+      <p>Открывай только доверенный HTML. Для сцены с ресурсами выбери отдельную папку с index.html. Все поддерживаемые файлы в ней станут доступны скриптам сцены.</p>
+      <p>До 48 МБ и 384 файлов. Интернет, аудио и команды плеера отключены. Новый импорт заменит предыдущую копию в профиле.</p>
+      <p role="alert" id="scene-import-error"></p>
+      <button value="folder" class="accent-button" id="scene-folder">Выбрать папку с ресурсами</button>
+      <button value="file" class="shortcut-key" id="scene-file">Один автономный HTML</button>
+      <button value="cancel" class="text-link">Отмена</button>
+    </form>
+  </dialog>
+  <dialog id="scene-options">
+    <form method="dialog">
+      <h2>Настройки сцены</h2>
+      <label>Фон<select id="scene-background"><option value="solid">Тёмный</option><option value="blur">Размытая обложка</option></select></label>
+      <label>Качество<select id="scene-quality"><option value="0">Авто</option><option value="1">Экономное</option><option value="2">Высокое</option></select></label>
+      <label>Направление света<input id="scene-light" type="range" min="0" max="6.28" step=".01" value="1"></label>
+      <p>«Призма» поддерживает все настройки. В импортированных сценах свет и качество зависят от сценария. У непрозрачной сцены свой фон.</p>
+      <button value="reset" id="scene-reset" class="shortcut-key">Сбросить ракурс</button>
+      <button class="accent-button" id="scene-apply" value="done">Готово</button>
+    </form>
+  </dialog>
   <dialog id="cover-viewer" aria-label="Обложка">
     <div id="cover-surface"><img id="cover-preview" alt=""></div>
   </dialog>
@@ -475,6 +511,22 @@
             <button class="profile-folder" type="button" id="choose-room-download-directory" title="Выбрать папку для загрузок">
               <span data-icon="folder"></span><span class="list-text"><strong>Загрузки из комнат</strong><small id="room-download-directory"></small></span>
             </button>
+          </div>
+        </section>
+        <section class="settings-section" id="backup-settings" data-page="general" data-symbol="folder">
+          <h3>Резервные копии профиля</h3>
+          <div class="settings-section-content">
+            <p>Локальные снимки настроек, библиотеки, истории, обложек и 3D-сцен. Музыка не копируется.</p>
+            <div class="settings-actions">
+              <button class="accent-button" id="backup-create" type="button">Создать снимок</button>
+              <button class="shortcut-key" id="backup-refresh" type="button">Обновить список</button>
+            </div>
+            <label>Снимок <select id="backup-select" aria-label="Резервный снимок"></select></label>
+            <div class="settings-actions">
+              <button class="shortcut-key" id="backup-restore" type="button" disabled>Восстановить при запуске</button>
+              <button class="shortcut-key" id="backup-cancel" type="button" hidden>Отменить восстановление</button>
+            </div>
+            <p id="backup-status" role="status" aria-live="polite"></p>
           </div>
         </section>
         <section class="settings-section" id="appearance-settings" data-page="general" data-symbol="palette">
