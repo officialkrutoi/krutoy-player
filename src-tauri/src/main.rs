@@ -602,6 +602,14 @@ fn display_player_version(version: &str) -> String {
     }
 }
 
+#[tauri::command]
+fn open_project_repositories(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != "main" { return Err("Ссылка доступна в главном окне.".into()); }
+    use windows::{core::{w, PCWSTR}, Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL}};
+    let result = unsafe { ShellExecuteW(None, w!("open"), w!("https://github.com/officialkrutoi?tab=repositories"), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+    if result.0 as usize <= 32 { Err("Не удалось открыть ссылку в браузере.".into()) } else { Ok(()) }
+}
+
 #[cfg(all(windows, target_env = "gnu"))]
 mod webview2_loader;
 
@@ -732,6 +740,7 @@ fn main() {
         })
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
+            open_project_repositories,
             visualizer::import_scene,
             visualizer::trace::visual_trace,
             visualizer::scene_artwork,

@@ -81,7 +81,7 @@ export function setupUpdateCheck(native, saveBeforeExit) {
 
 // Key by the exact public version so a development build never shows or consumes a notice.
 const releaseNotes = new Map([
-  ['0.10.11', { title: "Что нового в 0.10.11", bullets: ["3дшка диска (пока всратая)", "сейв профилей (закрепы настройки и прочие пердушки).", "Свои обложки, аватары и названия треков (вроде уже было же хз).", "cool история поиска.", "выделение играющего трека."] }],
+  ['0.10.11', { title: "Что нового в 0.10.11", bullets: ["3дшка диска (пока всратая)", "сейв профилей (закрепы настройки и прочие пердушки).", "Свои обложки, аватары и названия треков (вроде уже было же хз).", "cool история поиска.", "выделение играющего трека.", "кста я сделал айфон версию \"https://github.com/officialkrutoi?tab=repositories\""] }],
   ['0.10.10', [
     ['queue', 'Очередь и циклы', [
       ['Альбом или плейлист следующим', 'Зажми Alt и нажми на трек в альбоме или плейлисте. Вся подборка встанет в начало очереди, а текущий трек доиграет.'],
@@ -128,11 +128,16 @@ export function setupReleaseNotes(version, preferences, icon) {
             <h3>${icon(symbol)}${title}</h3>
             ${entries.map(([label, detail]) => `<p><strong>${label}.</strong> ${detail}</p>`).join('')}
           </section>
-        `).join('') : `<ul class="release-bullets">${notes.bullets.map(text => `<li>${text}</li>`).join('')}</ul>`}
+        `).join('') : `<ul class="release-bullets">${notes.bullets.map(text => `<li>${text.replace('https://github.com/officialkrutoi?tab=repositories', '<a class="release-repositories-link" href="https://github.com/officialkrutoi?tab=repositories" target="_blank" rel="noopener noreferrer">https://github.com/officialkrutoi?tab=repositories</a>')}</li>`).join('')}</ul>`}
       </div>
       <footer><button class="shortcut-key" type="button" id="more-release-notes">Читать дальше ${icon('down')}</button><button class="accent-button" autofocus>Понятно</button></footer>
     </form>`;
   document.body.append(dialog);
+  dialog.querySelector('.release-repositories-link')?.addEventListener('click', event => {
+    if (!window.__TAURI__) return;
+    event.preventDefault();
+    void window.__TAURI__.core.invoke('open_project_repositories').catch(error => console.warn(error));
+  });
   const body = dialog.querySelector('.release-body');
   const more = dialog.querySelector('#more-release-notes');
   const updateMore = () => { more.hidden = body.scrollHeight - body.scrollTop <= body.clientHeight + 1; };

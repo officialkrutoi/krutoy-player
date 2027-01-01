@@ -1407,3 +1407,5 @@ dialog:not(#cover-viewer, #recap-dialog) { box-shadow: var(--floating-shadow); }
 
 .release-body .release-bullets { margin: 0; padding-inline-start: 1.4em; }
 .release-body .release-bullets li { margin-block: 0 10px; line-height: 1.45; }
+
+.release-body .release-repositories-link { color: var(--on-panel); text-decoration: underline; overflow-wrap: anywhere; }
