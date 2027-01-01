@@ -1404,3 +1404,6 @@ dialog:not(#cover-viewer, #recap-dialog) { box-shadow: var(--floating-shadow); }
 .personal-picker:hover { background: var(--selection); }
 .personal-picker .art { width: 58px; height: 58px; }
 .personal-fields .shortcut-key { justify-self: start; }
+
+.release-body .release-bullets { margin: 0; padding-inline-start: 1.4em; }
+.release-body .release-bullets li { margin-block: 0 10px; line-height: 1.45; }

@@ -81,16 +81,7 @@ export function setupUpdateCheck(native, saveBeforeExit) {
 
 // Key by the exact public version so a development build never shows or consumes a notice.
 const releaseNotes = new Map([
-  ['0.10.11', [
-    ['library', 'Что нового в плеере', [
-      ['3D', 'Интерактивный 3D-диск, «Призма» и импорт своих 3D-сцен.'],
-      ['Профиль', 'Резервные снимки и восстановление профиля.'],
-      ['Персонализация', 'Свои обложки, аватары и названия треков.'],
-      ['Поиск', 'Умный поиск по раскладке и псевдонимам, история выбранных результатов.'],
-      ['Медиатека', 'Подсветка играющего трека без автоматической прокрутки.'],
-      ['Исправления', 'Улучшения интерфейса и сохранений.'],
-    ]],
-  ]],
+  ['0.10.11', { title: "Что нового в 0.10.11", bullets: ["3дшка диска (пока всратая)", "сейв профилей (закрепы настройки и прочие пердушки).", "Свои обложки, аватары и названия треков (вроде уже было же хз).", "cool история поиска.", "выделение играющего трека."] }],
   ['0.10.10', [
     ['queue', 'Очередь и циклы', [
       ['Альбом или плейлист следующим', 'Зажми Alt и нажми на трек в альбоме или плейлисте. Вся подборка встанет в начало очереди, а текущий трек доиграет.'],
@@ -127,17 +118,17 @@ export function setupReleaseNotes(version, preferences, icon) {
   dialog.innerHTML = `
     <form method="dialog">
       <header class="settings-head">
-        <h2 id="release-notes-title">Что нового</h2>
-        <span>Крутой Player ${version}</span>
+        <h2 id="release-notes-title">${Array.isArray(notes) ? 'Что нового' : notes.title}</h2>
+        ${Array.isArray(notes) ? `<span>Крутой Player ${version}</span>` : ''}
         <button class="icon-button" aria-label="Закрыть">${icon('close')}</button>
       </header>
       <div class="release-body" tabindex="0" role="region" aria-label="Изменения в этой версии">
-        ${notes.map(([symbol, title, entries]) => `
+        ${Array.isArray(notes) ? notes.map(([symbol, title, entries]) => `
           <section>
             <h3>${icon(symbol)}${title}</h3>
             ${entries.map(([label, detail]) => `<p><strong>${label}.</strong> ${detail}</p>`).join('')}
           </section>
-        `).join('')}
+        `).join('') : `<ul class="release-bullets">${notes.bullets.map(text => `<li>${text}</li>`).join('')}</ul>`}
       </div>
       <footer><button class="shortcut-key" type="button" id="more-release-notes">Читать дальше ${icon('down')}</button><button class="accent-button" autofocus>Понятно</button></footer>
     </form>`;
